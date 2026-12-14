@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% set active_page = "tasks" %}
 {% block title %}任务列表 - Mailpilot{% endblock %}
-{% set status_labels = {'pending': '待发送', 'processing': '发送中', 'sent': '已发送', 'failed': '失败', 'retry': '重试中', 'cancelled': '已取消'} %}
+{% set status_labels = {'pending': '待发送', 'processing': '发送中', 'sent': '已发送', 'failed': '失败', 'retry': '重试中', 'cancelled': '已取消', 'partial': '部分拒收', 'uncertain': '待核实'} %}
 {% block content %}
 <div class="reveal" style="display:flex;align-items:center;justify-content:space-between">
     <h2 class="page-title" style="margin-bottom:0">任务列表</h2>
@@ -16,7 +16,7 @@
     <form method="get" style="display:flex;align-items:center;gap:10px">
         <select name="status" onchange="this.form.submit()">
             <option value="">所有状态</option>
-            {% for s in ['pending', 'processing', 'sent', 'failed', 'retry', 'cancelled'] %}
+            {% for s in ['pending', 'processing', 'sent', 'failed', 'retry', 'cancelled', 'partial', 'uncertain'] %}
             <option value="{{ s }}" {{ 'selected' if selected_status == s }}>{{ status_labels[s] }}</option>
             {% endfor %}
         </select>
@@ -46,10 +46,10 @@
             {% for t in tasks %}
             <tr>
                 <td style="font-size:0.75rem" class="text-muted">{{ project_map.get(t.project_id|string, '-') }}</td>
-                <td>{{ t.to_addrs[0] }}{% if t.to_addrs|length > 1 %} +{{ t.to_addrs|length - 1 }}{% endif %}</td>
+                <td>{{ t.to_addrs[0] if t.to_addrs else '仅抄送或密送' }}{% if t.to_addrs|length > 1 %} +{{ t.to_addrs|length - 1 }}{% endif %}</td>
                 <td>{{ t.subject[:40] }}{{ '...' if t.subject|length > 40 }}</td>
                 <td style="text-align:center">
-                    <span class="badge badge-{{ t.status }}" {% if t.status == 'failed' %}title="{{ t.error or '' }}"{% endif %}>
+                    <span class="badge badge-{{ t.status }}" {% if t.error %}title="{{ t.error or '' }}"{% endif %}>
                         {{ status_labels.get(t.status, t.status) }}
                     </span>
                 </td>
@@ -71,6 +71,12 @@
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
                                 </svg>
                             </button>
+                        </form>
+                        {% elif t.status == 'partial' and t.smtp_config_id and t.temporary_refusals and not t.retry_task_id %}
+                        <form method="post" action="/admin/tasks/{{ t.id }}/retry-rejected" style="display:inline"
+                              onsubmit="return confirm('只补发给临时拒收的收件人，确认继续？')">
+                            <input type="hidden" name="_csrf_token" value="{{ request.state.csrf_token }}">
+                            <button class="btn btn-sm">补发临时拒收</button>
                         </form>
                         {% elif t.status in ('pending', 'retry') %}
                         <form method="post" action="/admin/tasks/{{ t.id }}/cancel" style="display:inline">
@@ -94,8 +100,9 @@
 </div>
 {% if total_pages > 1 %}
 <div class="pagination reveal">
-    {% for p in range(1, total_pages + 1) %}
-    <a href="?page={{ p }}&status={{ selected_status or '' }}&project_id={{ selected_project_id or '' }}"
+    {% for p in pages %}
+    {% if not loop.first and p > loop.previtem + 1 %}<span aria-hidden="true">…</span>{% endif %}
+    <a href="?page={{ p }}&amp;status={{ (selected_status or '')|urlencode }}&amp;project_id={{ selected_project_id or '' }}"
        class="{{ 'active' if p == page }}">{{ p }}</a>
     {% endfor %}
 </div>
@@ -113,7 +120,7 @@
         </div>
         <div id="preview-warning" style="display:none;padding:8px 16px;background:rgba(255,193,7,0.15);color:#e6a700;font-size:0.8rem;border-bottom:1px solid var(--border-light)"></div>
         <div class="modal-body" style="padding:0">
-            <iframe id="preview-frame" style="width:100%;border:0;min-height:400px;background:#fff;border-radius:0 0 12px 12px"></iframe>
+            <iframe sandbox="" referrerpolicy="no-referrer" title="邮件内容预览" id="preview-frame" style="width:100%;border:0;min-height:400px;background:#fff;border-radius:0 0 12px 12px"></iframe>
         </div>
         <div id="preview-vars" style="display:none;border-top:1px solid var(--border-light);padding:12px 16px;max-height:200px;overflow:auto">
             <details>
@@ -139,8 +146,13 @@ function previewTask(id) {
 
             // 警告提示
             const warningEl = document.getElementById('preview-warning');
-            if (data.warning) {
-                warningEl.textContent = data.warning;
+            const warnings = [data.warning, data.error].filter(Boolean);
+            for (const [recipient, reason] of Object.entries(data.rejected_recipients || {})) {
+                warnings.push(recipient + ' (' + reason.code + ') ' + reason.message);
+            }
+            if (data.retry_task_id) warnings.push('补发任务 ' + data.retry_task_id);
+            if (warnings.length) {
+                warningEl.textContent = warnings.join(' · ');
                 warningEl.style.display = '';
             } else {
                 warningEl.style.display = 'none';
@@ -150,11 +162,11 @@ function previewTask(id) {
             const frame = document.getElementById('preview-frame');
             if (data.body_html) {
                 let html = data.body_html.replace(/<\?!DOCTYPE[^>]*>/i, '');
-                const style = '<style>body{margin:12px;font-family:sans-serif}img{max-width:100%}</style>';
+                const style = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'"><style>body{margin:12px;font-family:sans-serif}img{max-width:100%}</style>`;
                 frame.srcdoc = style + html;
             } else if (data.body_text) {
                 frame.srcdoc = '<pre style="margin:12px;font-family:sans-serif;white-space:pre-wrap">' +
-                    data.body_text.replace(/</g, '&lt;') + '</pre>';
+                    data.body_text.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</pre>';
             } else {
                 frame.srcdoc = '<p style="margin:12px;color:#999">(无邮件内容)</p>';
             }

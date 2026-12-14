@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 @dataclass
@@ -9,9 +9,9 @@ class SendEvent:
     project_name: str
     to: str
     subject: str
-    status: str  # "sent" | "failed"
+    status: str  # sent / partial / retry / failed / uncertain
     error: str | None = None
-    timestamp: datetime = field(default_factory=datetime.now)
+    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class EventBus:

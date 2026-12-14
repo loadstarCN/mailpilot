@@ -4,13 +4,13 @@
 
 ## 功能特性
 
-- **多项目支持** — 每个项目独立的 API Key 和 SMTP 配置
+- **多项目支持** — 每个项目独立的管理密钥、受限发信密钥和 SMTP 配置
 - **异步发送** — 基于 asyncio + aiosmtplib，全程非阻塞
 - **自动重试** — 指数退避策略，支持配置最大重试次数
-- **模板管理** — Jinja2 模板存储于 PostgreSQL，支持变量校验
-- **发送频率限制** — 基于 PostgreSQL 查询实现每小时发送量控制
+- **模板管理** — 受限 Jinja2 语法，入队时保存渲染快照
+- **发送频率限制** — 在 PostgreSQL 事务内预留滚动 1 小时和 24 小时额度
 - **定时发送** — 提交任务时指定 `scheduled_at` 即可延迟发送
-- **Webhook 回调** — 发送成功或失败后通知业务系统
+- **Webhook 回调** — 异步通知已接受、部分拒收、失败和待核实状态
 - **单进程部署** — 一个 uvicorn 进程搞定所有工作，systemd 守护，运维成本极低
 
 ## 技术栈
@@ -36,15 +36,17 @@ git clone git@github.com:loadstarCN/mailpilot.git
 cd mailpilot
 python -m venv .venv
 source .venv/bin/activate
-pip install -e .
+python -m pip install -c requirements.lock -e .
 ```
 
 ### 配置
 
 ```bash
-cp .env.example .env
-# 编辑 .env，填写 DATABASE_URL 和 SECRET_KEY
+cp -n .env.example .env
+python -c "import secrets; print(secrets.token_hex(32))"
 ```
+
+首次安装请填写 `DATABASE_URL`、随机生成的 `SECRET_KEY` 和 `ADMIN_DEFAULT_PASSWORD`。管理员密码至少 12 个字符且 UTF-8 编码不超过 72 字节。建议为 `SESSION_SECRET_KEY` 独立生成密钥。已有实例升级前先读[部署和换钥指南](docs/deployment.md)，保留原密钥和数据库备份。
 
 ### 初始化数据库
 
@@ -55,14 +57,14 @@ alembic upgrade head
 ### 启动服务
 
 ```bash
-uvicorn app.main:app --host 0.0.0.0 --port 8000
+uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-生产部署（Nginx + PM2/systemd）参见 [docs/deployment.md](docs/deployment.md)。
+在本机访问 `http://localhost:8000/admin/login`，创建项目和默认 SMTP。生产环境请通过 [Nginx、HTTPS 与 systemd](docs/deployment.md) 部署。
 
 ## API 使用
 
-所有请求需携带 `X-API-Key` 请求头。
+业务请求用 `X-API-Key` 认证。推荐在项目管理中单独生成发信密钥，管理密钥留给配置维护方。`/health` 和 `/ready` 无需认证。字段说明和迁移注意事项见 [API 对接文档](docs/api.md)。
 
 ### 直接发送邮件
 
@@ -107,6 +109,7 @@ curl http://localhost:8000/api/v1/tasks/{task_id} \
 | GET | `/api/v1/tasks` | 查询任务列表 |
 | POST | `/api/v1/tasks/{id}/cancel` | 取消待发送任务 |
 | POST | `/api/v1/tasks/{id}/retry` | 手动重试失败任务 |
+| POST | `/api/v1/tasks/{id}/retry-rejected` | 单独补发临时拒收的收件人 |
 | POST | `/api/v1/templates` | 创建模板 |
 | GET | `/api/v1/templates` | 列出模板 |
 | GET | `/api/v1/templates/{name}` | 获取模板详情 |
@@ -118,7 +121,20 @@ curl http://localhost:8000/api/v1/tasks/{task_id} \
 | PUT | `/api/v1/config/smtp/{id}` | 更新 SMTP 配置 |
 | POST | `/api/v1/config/smtp/{id}/test` | 测试 SMTP 连接 |
 | GET | `/api/v1/stats` | 发送统计 |
-| GET | `/api/v1/health` | 健康检查 |
+| GET | `/api/v1/health` | 进程存活检查 |
+| GET | `/api/v1/ready` | 数据库与 Worker 就绪检查 |
+
+## 开发与测试
+
+```bash
+python -m pip install -c requirements.lock -e '.[dev]'
+ruff check app tests migrations scripts
+python -m pytest -q
+```
+
+默认不会访问真实 SMTP 或调用发信接口。要运行数据库用例，请显式将 `MAILPILOT_TEST_DATABASE_URL` 指向专用 PostgreSQL 测试库，使用 `postgresql+asyncpg://` 地址且库名以 `_test` 结尾。用例创建独立 schema 并在结束后清理。更新依赖时执行 `requirements.lock` 文件顶部的生成命令，再重跑测试。
+
+手工压测和发信脚本只适用于独立测试实例。先将本机丢弃式 SMTP 的准确地址加入该实例的 `SMTP_TRUSTED_ENDPOINTS`，再根据脚本说明提供 `MAILPILOT_TEST_API_KEY` 和测试通道 `MAILPILOT_TEST_SMTP_ID`。
 
 ## 设计文档
 

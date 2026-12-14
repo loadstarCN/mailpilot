@@ -19,8 +19,9 @@ async def api_docs(
     admin: Admin = Depends(get_current_admin),
 ):
     return templates.TemplateResponse(
+        request,
         "api_docs/index.html",
-        {"request": request, "admin": admin},
+        {"admin": admin},
     )
 
 

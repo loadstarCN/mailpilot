@@ -63,6 +63,7 @@ class TestTaskIsolation:
         assert resp.status_code == 200
         data = resp.json()
         assert data["total"] == 1
+        assert all(item["id"] != str(task_b.id) for item in data["items"])
         # 验证 service 层被正确传入了 project_id
         mock_list.assert_called_once()
         call_kwargs = mock_list.call_args

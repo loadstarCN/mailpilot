@@ -1,38 +1,104 @@
-name: Deploy to Production
+name: Test and deploy Mailpilot
 
 on:
+  pull_request:
   push:
-    branches:
-      - main
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
-  deploy:
-    name: Deploy to 47.100.33.68
+  test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12"]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mailpilot
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: mailpilot_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U mailpilot -d mailpilot_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://mailpilot:test-only@127.0.0.1:5432/mailpilot_test
+      MAILPILOT_TEST_DATABASE_URL: postgresql+asyncpg://mailpilot:test-only@127.0.0.1:5432/mailpilot_test
     steps:
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.0.3
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - name: Install locked dependencies
+        run: |
+          python -m pip install -c requirements.lock -e '.[dev]'
+          python -m pip check
+          echo "SECRET_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          echo "ADMIN_DEFAULT_PASSWORD=$(openssl rand -hex 20)" >> "$GITHUB_ENV"
+      - name: Verify migrations and run tests
+        run: |
+          ruff check app tests migrations scripts
+          alembic upgrade head
+          alembic downgrade 61993cb24a06
+          alembic upgrade head
+          alembic check
+          python -m app.maintenance check
+          python -m pytest -q -W error
+      - name: Check running application
+        run: |
+          python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          python scripts/smoke.py
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    concurrency:
+      group: mailpilot-production
+      cancel-in-progress: false
+    steps:
+      - name: Deploy tested commit via SSH
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          RELEASE_SHA: ${{ github.sha }}
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
+          fingerprint: ${{ secrets.SERVER_FINGERPRINT }}
+          envs: RELEASE_SHA
           port: 22
+          command_timeout: 30m
           script: |
-            set -e
+            set -eu
             cd /var/www/mailpilot
-
-            # 拉取最新代码
-            git pull origin main
-
-            # 安装/更新依赖（pyproject.toml 有变化时）
-            venv/bin/pip install -e . -q
-
-            # 运行数据库迁移
+            git fetch --no-tags origin main
+            if [ "$(git rev-parse FETCH_HEAD)" != "$RELEASE_SHA" ]; then
+              echo 'Skipped a superseded commit'
+              exit 0
+            fi
+            git diff --quiet HEAD --
+            git merge-base --is-ancestor HEAD "$RELEASE_SHA"
+            echo "Previous commit $(git rev-parse HEAD)"
+            git merge --ff-only "$RELEASE_SHA"
+            test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+            venv/bin/python -m pip install -q -c requirements.lock -e .
+            venv/bin/python -m pip check
+            venv/bin/python -m app.maintenance check
+            systemctl stop mailpilot
             venv/bin/alembic upgrade head
-
-            # 重启服务
-            systemctl restart mailpilot
-
-            # 等待启动并检查状态
-            sleep 2
-            systemctl is-active mailpilot && echo "✅ Deploy successful" || (echo "❌ Service failed" && exit 1)
+            venv/bin/alembic check
+            systemctl start mailpilot
+            venv/bin/python scripts/smoke.py
+            systemctl is-active --quiet mailpilot
+            echo "Deployed $RELEASE_SHA"

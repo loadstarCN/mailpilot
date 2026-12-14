@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends
 from fastapi.responses import RedirectResponse
 
 from .account import router as account_router
@@ -6,7 +6,6 @@ from .api_docs import router as api_docs_router
 from .auth import router as auth_router
 from .csrf import csrf_protect
 from .dashboard import router as dashboard_router
-from .deps import _RedirectToLogin
 from .email_templates import router as email_templates_router
 from .monitoring import router as monitoring_router
 from .projects import router as projects_router

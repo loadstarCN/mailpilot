@@ -1,6 +1,5 @@
 """测试模板服务的纯函数（不需要数据库的部分）"""
 
-import pytest
 
 from app.services.template_service import render_preview, validate_template_syntax
 

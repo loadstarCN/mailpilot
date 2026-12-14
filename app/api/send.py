@@ -1,7 +1,6 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models.project import Project
@@ -16,14 +15,14 @@ router = APIRouter(tags=["send"])
 async def _resolve_smtp_config(
     db: AsyncSession, project: Project, smtp_config_ref: str | None
 ) -> uuid.UUID | None:
-    if not smtp_config_ref:
+    if smtp_config_ref is None:
         return None
     try:
         config_id = uuid.UUID(smtp_config_ref)
     except ValueError:
-        raise HTTPException(status_code=400, detail="smtp_config 必须是有效的 UUID")
+        raise HTTPException(status_code=400, detail="smtp_config 必须是有效的 UUID") from None
     config = await db.get(SmtpConfig, config_id)
-    if not config or config.project_id != project.id:
+    if not config or config.project_id != project.id or not config.is_active:
         raise HTTPException(status_code=400, detail=f"SMTP 配置 '{smtp_config_ref}' 不存在")
     return config.id
 
@@ -34,7 +33,7 @@ async def send_email(
     db: AsyncSession = Depends(get_db),
     project: Project = Depends(get_current_project),
 ):
-    if not req.body_html and not req.body_text:
+    if not (req.body_html or "").strip() and not (req.body_text or "").strip():
         raise HTTPException(status_code=400, detail="body_html 和 body_text 至少提供一个")
 
     smtp_config_id = await _resolve_smtp_config(db, project, req.smtp_config)
@@ -64,13 +63,16 @@ async def send_with_template(
     db: AsyncSession = Depends(get_db),
     project: Project = Depends(get_current_project),
 ):
-    # 验证模板存在
+    # 入队时冻结正文。后续修改、同名重建和重试不改变收件人将收到的内容。
     tpl = await template_service.get_template_by_name(db, project.id, req.template)
     if not tpl:
         raise HTTPException(status_code=404, detail=f"模板 '{req.template}' 不存在")
 
     smtp_config_id = await _resolve_smtp_config(db, project, req.smtp_config)
 
+    subject, body_html, body_text = template_service.render_preview(
+        tpl.subject, tpl.body_html, tpl.body_text, req.variables
+    )
     task = await task_service.create_task(
         db,
         project.id,
@@ -78,7 +80,9 @@ async def send_with_template(
         cc_addrs=[str(e) for e in req.cc] if req.cc else None,
         bcc_addrs=[str(e) for e in req.bcc] if req.bcc else None,
         reply_to=str(req.reply_to) if req.reply_to else None,
-        subject=tpl.subject,
+        subject=subject,
+        body_html=body_html,
+        body_text=body_text,
         template_id=req.template,
         template_vars=req.variables,
         priority=req.priority,

@@ -1,15 +1,16 @@
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import aiosmtplib
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
+from ..core.outbound import InvalidDestination, smtp_connection_options, validate_smtp_endpoint
 from ..core.security import CryptoService
 from ..models.email_task import EmailTask
 from ..models.smtp_config import SmtpConfig
-
 
 # 限流窗口：window → (SQL 时间间隔, 窗口时长, 提示文案)
 _RATE_WINDOWS = {
@@ -34,12 +35,25 @@ class RateLimitExceeded(Exception):
 async def _count_sent_in_window(
     db: AsyncSession, smtp_config_id, interval: str
 ) -> tuple[int, datetime | None]:
-    """统计窗口内该配置已发送（status='sent'）的数量及最早发送时间"""
+    """一次快照统计已接受、已预留及待核实邮件，避免状态切换时漏计。"""
+    cutoff = func.now() - text(interval)
+    delivered = and_(
+        or_(EmailTask.status == "sent", EmailTask.status == "partial"),
+        EmailTask.sent_at >= cutoff,
+    )
+    reserved = and_(
+        EmailTask.status.in_(["processing", "uncertain"]),
+        EmailTask.delivery_started_at.is_not(None),
+        or_(EmailTask.status == "processing", EmailTask.delivery_started_at >= cutoff),
+    )
+    # 占用最后一个名额的发送可能失败。在途时短暂延后再检查，避免空等一天。
+    effective_time = case(
+        (EmailTask.status == "processing", cutoff + text("interval '10 seconds'")),
+        else_=func.coalesce(EmailTask.sent_at, EmailTask.delivery_started_at),
+    )
     result = await db.execute(
-        select(func.count(EmailTask.id), func.min(EmailTask.sent_at)).where(
-            EmailTask.smtp_config_id == smtp_config_id,
-            EmailTask.status == "sent",
-            EmailTask.sent_at >= func.now() - text(interval),
+        select(func.count(EmailTask.id), func.min(effective_time)).where(
+            EmailTask.smtp_config_id == smtp_config_id, or_(delivered, reserved)
         )
     )
     count, earliest = result.one()
@@ -75,6 +89,7 @@ async def check_rate_limit(db: AsyncSession, smtp_config_id) -> None:
     if exceeded:
         raise exceeded
 
+
 _crypto = CryptoService(settings.secret_key)
 
 
@@ -109,7 +124,9 @@ async def create_smtp_config(
     max_per_hour: int = 100,
     max_per_day: int | None = None,
     is_default: bool = False,
+    is_active: bool = True,
 ) -> SmtpConfig:
+    validate_smtp_endpoint(host, port, use_tls or use_ssl)
     if is_default:
         await _clear_project_defaults(db, project_id)
     config = SmtpConfig(
@@ -119,14 +136,14 @@ async def create_smtp_config(
         port=port,
         username=username,
         password=_crypto.encrypt(password),
-        use_tls=use_tls,
+        use_tls=use_tls and not use_ssl,
         use_ssl=use_ssl,
         from_email=from_email,
         from_name=from_name,
         max_per_hour=max_per_hour,
         max_per_day=max_per_day,
         is_default=is_default,
-        is_active=True,  # 显式设置，避免 async ORM flush 前为 None 导致编辑页渲染错误
+        is_active=is_active,
     )
     db.add(config)
     await db.commit()
@@ -164,18 +181,38 @@ async def update_smtp_config(
     config_id: uuid.UUID,
     **kwargs,
 ) -> SmtpConfig | None:
-    config = await db.get(SmtpConfig, config_id)
+    config = await db.get(SmtpConfig, config_id, with_for_update=True, populate_existing=True)
     if not config:
         return None
-    if "password" in kwargs and kwargs["password"]:
-        kwargs["password"] = _crypto.encrypt(kwargs["password"])
-    # is_default 设为 True 时，先清除同项目其他配置的默认标记
+    password = kwargs.pop("password", None)
+    if password == "":
+        raise InvalidDestination("SMTP 密码不能为空")
+    if kwargs.get("use_ssl"):
+        kwargs["use_tls"] = False
+    elif kwargs.get("use_tls"):
+        kwargs["use_ssl"] = False
+    target_changed = any(
+        kwargs.get(key) is not None and kwargs[key] != getattr(config, key)
+        for key in ("host", "port", "username", "use_tls", "use_ssl")
+    )
+    if target_changed and not password:
+        raise InvalidDestination("修改连接目标、用户名或传输模式时必须重新输入 SMTP 密码")
+    if target_changed or password or kwargs.get("is_active"):
+
+        def effective(key):
+            return kwargs[key] if kwargs.get(key) is not None else getattr(config, key)
+
+        validate_smtp_endpoint(
+            effective("host"), effective("port"), effective("use_ssl") or effective("use_tls")
+        )
+    if password:
+        config.password = _crypto.encrypt(password)
     if kwargs.get("is_default"):
         await _clear_project_defaults(db, config.project_id, exclude_id=config_id)
     for key, value in kwargs.items():
-        # 布尔值（True/False）需直接设置；只跳过 None（表示"不修改此字段"）
-        # max_per_day 例外：None 本身就是有效值（不限），显式传入即写入
         if value is not None or key == "max_per_day":
+            if key in {"name", "from_name"} and value == "":
+                value = None
             setattr(config, key, value)
     await db.commit()
     await db.refresh(config)
@@ -195,24 +232,30 @@ async def test_connection(db: AsyncSession, config_id: uuid.UUID) -> tuple[bool,
     config = await db.get(SmtpConfig, config_id)
     if not config:
         return False, "配置不存在"
+    # 外部握手不占用数据库连接，错误中也不回显凭据或服务器原文。
+    db.expunge(config)
+    await db.rollback()
     try:
         password = _crypto.decrypt(config.password)
-        # use_ssl=True → 隐式 SSL（端口 465）
-        # use_tls=True → STARTTLS（端口 587）
-        # 两者均 False → 明文
-        smtp = aiosmtplib.SMTP(
-            hostname=config.host,
-            port=config.port,
-            use_tls=config.use_ssl,
-        )
-        await smtp.connect()
-        if config.use_tls and not config.use_ssl:
-            await smtp.starttls()
-        await smtp.login(config.username, password)
-        await smtp.quit()
+        async with asyncio.timeout(settings.smtp_timeout):
+            options = await smtp_connection_options(config)
+            try:
+                smtp = aiosmtplib.SMTP(**options)
+            except ValueError:
+                if "sock" in options:
+                    options["sock"].close()
+                raise
+            try:
+                await smtp.connect()
+                await smtp.login(config.username, password)
+                await smtp.quit()
+            finally:
+                smtp.close()
         return True, "连接成功"
-    except Exception as e:
-        return False, str(e)
+    except InvalidDestination as exc:
+        return False, str(exc)
+    except Exception as exc:
+        return False, f"SMTP 连接失败（{type(exc).__name__}）"
 
 
 def decrypt_password(encrypted: str) -> str:

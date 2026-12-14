@@ -12,10 +12,8 @@ async_session_maker: async_sessionmaker[AsyncSession] | None = None
 
 async def init_db(database_url: str) -> None:
     global engine, async_session_maker
-    engine = create_async_engine(database_url, pool_size=10, max_overflow=20)
-    async_session_maker = async_sessionmaker(
-        engine, class_=AsyncSession, expire_on_commit=False
-    )
+    engine = create_async_engine(database_url, pool_size=10, max_overflow=20, hide_parameters=True)
+    async_session_maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
 async def close_db() -> None:

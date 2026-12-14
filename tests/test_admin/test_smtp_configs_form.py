@@ -61,7 +61,7 @@ class TestSmtpConfigFormMaxPerDay:
     @pytest.mark.parametrize(("submitted", "expected"), [(None, None), ("", None), ("1000", 1000)])
     async def test_create_parses_max_per_day(self, client, submitted, expected):
         """新建表单：未提交 / 留空 = 不限（None）"""
-        data = {**FORM, "project_id": str(uuid.uuid4()), "_csrf_token": client.csrf_token}
+        data = {**FORM, "password": "synthetic", "project_id": str(uuid.uuid4()), "_csrf_token": client.csrf_token}
         if submitted is not None:
             data["max_per_day"] = submitted
         with patch(

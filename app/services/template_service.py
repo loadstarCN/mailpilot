@@ -1,9 +1,9 @@
 import uuid
 
-from jinja2 import BaseLoader, Environment, TemplateSyntaxError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..email_renderer.render import InvalidTemplate, render_message, validate_source
 from ..models.email_template import EmailTemplate
 
 
@@ -17,6 +17,7 @@ async def create_template(
     body_text: str | None = None,
     variables: list | None = None,
     description: str | None = None,
+    is_active: bool = True,
 ) -> EmailTemplate:
     template = EmailTemplate(
         project_id=project_id,
@@ -26,6 +27,7 @@ async def create_template(
         body_text=body_text,
         variables=variables or [],
         description=description,
+        is_active=is_active,
     )
     db.add(template)
     await db.commit()
@@ -69,7 +71,7 @@ async def update_template(
     if not template:
         return None
     for key, value in kwargs.items():
-        if value is not None:
+        if value is not None or key in {"description", "body_text", "variables"}:
             setattr(template, key, value)
     await db.commit()
     await db.refresh(template)
@@ -88,19 +90,12 @@ async def delete_template(db: AsyncSession, template_id: uuid.UUID) -> bool:
 def render_preview(
     subject_tpl: str, body_html_tpl: str, body_text_tpl: str | None, variables: dict
 ) -> tuple[str, str, str | None]:
-    env = Environment(loader=BaseLoader(), autoescape=True)
-    subject = env.from_string(subject_tpl).render(**variables)
-    body_html = env.from_string(body_html_tpl).render(**variables)
-    body_text = None
-    if body_text_tpl:
-        body_text = env.from_string(body_text_tpl).render(**variables)
-    return subject, body_html, body_text
+    return render_message(subject_tpl, body_html_tpl, body_text_tpl, variables)
 
 
 def validate_template_syntax(content: str) -> tuple[bool, str]:
-    env = Environment(loader=BaseLoader(), autoescape=True)
     try:
-        env.parse(content)
+        validate_source(content, html=True)
         return True, ""
-    except TemplateSyntaxError as e:
-        return False, str(e)
+    except InvalidTemplate as exc:
+        return False, str(exc)

@@ -77,8 +77,8 @@
 [data-theme="light"] .badge-active::before { background: #15803d; }
 [data-theme="light"] .badge-sent { background: rgba(22, 163, 74, 0.1); color: #15803d; }
 [data-theme="light"] .badge-sent::before { background: #15803d; }
-[data-theme="light"] .badge-failed { background: rgba(220, 38, 38, 0.08); color: #dc2626; }
-[data-theme="light"] .badge-failed::before { background: #dc2626; }
+[data-theme="light"] :is(.badge-failed, .badge-partial, .badge-uncertain) { background: rgba(220, 38, 38, 0.08); color: #dc2626; }
+[data-theme="light"] :is(.badge-failed, .badge-partial, .badge-uncertain)::before { background: #dc2626; }
 [data-theme="light"] .badge-processing { background: rgba(37, 99, 235, 0.08); color: #2563eb; }
 [data-theme="light"] .badge-processing::before { background: #2563eb; }
 [data-theme="light"] .badge-pending, [data-theme="light"] .badge-retry { background: rgba(217, 119, 6, 0.08); color: #d97706; }
@@ -446,11 +446,11 @@ body {
 }
 .badge-sent::before { background: #4ade80; }
 
-.badge-failed {
+:is(.badge-failed, .badge-partial, .badge-uncertain) {
   background: rgba(248, 113, 113, 0.12);
   color: #f87171;
 }
-.badge-failed::before { background: #f87171; }
+:is(.badge-failed, .badge-partial, .badge-uncertain)::before { background: #f87171; }
 
 .badge-processing {
   background: rgba(96, 165, 250, 0.12);

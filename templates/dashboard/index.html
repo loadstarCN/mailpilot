@@ -11,11 +11,16 @@
 <div class="grid-3">
     {% for label, key in [('今日', 'today'), ('本周', 'week'), ('本月', 'month')] %}
     <div class="card reveal reveal-delay-{{ loop.index }}">
-        <div class="card-header">{{ label }}</div>
+        <div class="card-header">{{ label }}创建的任务</div>
         <div class="card-value">{{ overview[key].total }}</div>
         <div class="stat-inline">
             <span class="text-success">成功 {{ overview[key].success }}</span>
             <span class="text-danger">失败 {{ overview[key].failed }}</span>
+            {% if overview[key].partial %}<span>部分拒收 {{ overview[key].partial }}</span>{% endif %}
+            {% if overview[key].uncertain %}<span>待核实 {{ overview[key].uncertain }}</span>{% endif %}
+        </div>
+        <div class="text-muted" style="font-size:0.8rem;margin-top:8px">
+            {{ label }}实际发送成功 {{ overview[key].sent_in_period }} 封
         </div>
     </div>
     {% endfor %}
@@ -26,7 +31,7 @@
     <div class="card reveal reveal-delay-4">
         <div class="card-header">队列状态</div>
         <div>
-            {% for status, label in [('pending', '待发送'), ('processing', '发送中'), ('retry', '重试中'), ('sent', '已发送'), ('failed', '失败'), ('cancelled', '已取消')] %}
+            {% for status, label in [('pending', '待发送'), ('processing', '发送中'), ('retry', '重试中'), ('sent', '已发送'), ('failed', '失败'), ('cancelled', '已取消'), ('partial', '部分拒收'), ('uncertain', '待核实')] %}
             <div class="queue-row">
                 <span>{{ label }}</span>
                 <span>{{ queue_depth.get(status, 0) }}</span>
@@ -55,7 +60,7 @@
 
 <!-- SMTP 健康状态 -->
 <div class="card reveal" style="margin-bottom:24px">
-    <div class="card-header">SMTP 配置健康状态</div>
+    <div class="card-header">SMTP 配置健康状态（最近 100 次已知结果）</div>
     {% if smtp_health %}
     <div class="grid-2-tight">
         {% for s in smtp_health %}
@@ -78,7 +83,7 @@
 
 <!-- 最近失败 -->
 <div class="card reveal">
-    <div class="card-header">最近失败任务</div>
+    <div class="card-header">最近异常任务</div>
     {% if recent_failures %}
     <div class="table-wrap" style="border:none;background:none;backdrop-filter:none">
         <table>

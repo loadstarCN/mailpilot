@@ -1,3 +1,5 @@
+import hmac
+import uuid
 from urllib.parse import quote, unquote
 
 from fastapi import Depends, Request, Response
@@ -8,24 +10,34 @@ from ..core.session import SessionManager
 from ..db.session import get_db
 from ..models.admin import Admin
 
-session_manager = SessionManager(
-    settings.effective_session_secret, settings.session_max_age
-)
+session_manager = SessionManager(settings.effective_session_secret, settings.session_max_age)
 
 
-async def get_current_admin(
-    request: Request, db: AsyncSession = Depends(get_db)
-) -> Admin:
+def password_stamp(admin: Admin) -> str:
+    return hmac.digest(
+        settings.effective_session_secret.encode(),
+        b"admin-session-v1:" + admin.password_hash.encode(),
+        "sha256",
+    ).hex()
+
+
+async def get_current_admin(request: Request, db: AsyncSession = Depends(get_db)) -> Admin:
     token = request.cookies.get(session_manager.cookie_name)
     if not token:
-        from fastapi.responses import RedirectResponse
-
         raise _RedirectToLogin()
     data = session_manager.load_session(token)
-    if not data or "admin_id" not in data:
+    if not isinstance(data, dict) or not isinstance(data.get("stamp"), str):
         raise _RedirectToLogin()
-    admin = await db.get(Admin, data["admin_id"])
-    if not admin or not admin.is_active:
+    try:
+        admin_id = uuid.UUID(data["admin_id"])
+    except (KeyError, ValueError, TypeError, AttributeError):
+        raise _RedirectToLogin() from None
+    admin = await db.get(Admin, admin_id)
+    if (
+        not admin
+        or not admin.is_active
+        or not hmac.compare_digest(password_stamp(admin), data["stamp"])
+    ):
         raise _RedirectToLogin()
     return admin
 

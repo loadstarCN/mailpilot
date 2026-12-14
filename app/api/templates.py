@@ -1,8 +1,7 @@
-import uuid
-
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core.auth import require_management
 from ..models.project import Project
 from ..schemas.template import (
     TemplateCreate,
@@ -12,7 +11,7 @@ from ..schemas.template import (
     TemplateUpdate,
 )
 from ..services import template_service
-from .deps import get_current_project, get_db
+from .deps import get_db
 
 router = APIRouter(prefix="/templates", tags=["templates"])
 
@@ -21,7 +20,7 @@ router = APIRouter(prefix="/templates", tags=["templates"])
 async def create_template(
     req: TemplateCreate,
     db: AsyncSession = Depends(get_db),
-    project: Project = Depends(get_current_project),
+    project: Project = Depends(require_management),
 ):
     tpl = await template_service.create_template(
         db,
@@ -32,6 +31,7 @@ async def create_template(
         body_text=req.body_text,
         variables=req.variables,
         description=req.description,
+        is_active=req.is_active,
     )
     return tpl
 
@@ -39,7 +39,7 @@ async def create_template(
 @router.get("", response_model=list[TemplateResponse])
 async def list_templates(
     db: AsyncSession = Depends(get_db),
-    project: Project = Depends(get_current_project),
+    project: Project = Depends(require_management),
 ):
     return await template_service.list_templates(db, project.id)
 
@@ -48,7 +48,7 @@ async def list_templates(
 async def get_template(
     name: str,
     db: AsyncSession = Depends(get_db),
-    project: Project = Depends(get_current_project),
+    project: Project = Depends(require_management),
 ):
     tpl = await template_service.get_template_by_name(db, project.id, name)
     if not tpl:
@@ -61,9 +61,9 @@ async def update_template(
     name: str,
     req: TemplateUpdate,
     db: AsyncSession = Depends(get_db),
-    project: Project = Depends(get_current_project),
+    project: Project = Depends(require_management),
 ):
-    tpl = await template_service.get_template_by_name(db, project.id, name)
+    tpl = await template_service.get_template_by_name(db, project.id, name, active_only=False)
     if not tpl:
         raise HTTPException(status_code=404, detail="模板不存在")
     updated = await template_service.update_template(
@@ -76,7 +76,7 @@ async def update_template(
 async def delete_template(
     name: str,
     db: AsyncSession = Depends(get_db),
-    project: Project = Depends(get_current_project),
+    project: Project = Depends(require_management),
 ):
     tpl = await template_service.get_template_by_name(db, project.id, name, active_only=False)
     if not tpl:
@@ -90,7 +90,7 @@ async def preview_template(
     name: str,
     req: TemplatePreviewRequest,
     db: AsyncSession = Depends(get_db),
-    project: Project = Depends(get_current_project),
+    project: Project = Depends(require_management),
 ):
     tpl = await template_service.get_template_by_name(db, project.id, name)
     if not tpl:
@@ -98,6 +98,4 @@ async def preview_template(
     subject, body_html, body_text = template_service.render_preview(
         tpl.subject, tpl.body_html, tpl.body_text, req.variables
     )
-    return TemplatePreviewResponse(
-        subject=subject, body_html=body_html, body_text=body_text
-    )
+    return TemplatePreviewResponse(subject=subject, body_html=body_html, body_text=body_text)

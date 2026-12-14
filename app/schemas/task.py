@@ -16,6 +16,9 @@ class TaskResponse(BaseModel):
     retry_count: int
     max_retries: int
     error: str | None
+    rejected_recipients: dict | None = None
+    retry_task_id: uuid.UUID | None = None
+    next_retry_at: datetime | None = None
     created_at: datetime
     scheduled_at: datetime | None
     sent_at: datetime | None

@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-
 # ---- 工厂函数：创建测试用 model 替身（SimpleNamespace）----
 # 使用 SimpleNamespace 而非真实 SQLAlchemy model，避免 ORM 属性描述符的初始化问题
 

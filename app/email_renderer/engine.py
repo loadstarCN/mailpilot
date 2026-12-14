@@ -1,10 +1,11 @@
 import uuid
+from datetime import datetime
 
-from jinja2 import BaseLoader, Environment
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models.email_template import EmailTemplate
+from .render import render_message
 
 
 class TemplateNotFound(Exception):
@@ -16,6 +17,8 @@ async def render_email_template(
     project_id: uuid.UUID,
     template_name: str,
     variables: dict,
+    *,
+    created_at: datetime | None = None,
 ) -> tuple[str, str, str | None]:
     """渲染邮件模板，返回 (subject, body_html, body_text)"""
     result = await db.execute(
@@ -26,14 +29,7 @@ async def render_email_template(
         )
     )
     template = result.scalar_one_or_none()
-    if not template:
+    if not template or (created_at and template.created_at > created_at):
         raise TemplateNotFound(f"模板 '{template_name}' 不存在")
 
-    env = Environment(loader=BaseLoader(), autoescape=True)
-    subject = env.from_string(template.subject).render(**variables)
-    body_html = env.from_string(template.body_html).render(**variables)
-    body_text = None
-    if template.body_text:
-        body_text = env.from_string(template.body_text).render(**variables)
-
-    return subject, body_html, body_text
+    return render_message(template.subject, template.body_html, template.body_text, variables)

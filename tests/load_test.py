@@ -6,10 +6,10 @@
        python fake_smtp_server.py --slow 3
 
     2. 在管理界面添加 SMTP 配置：
-       主机: 127.0.0.1  端口: 1025  用户名/密码随意  不勾选 TLS/SSL  设为默认
+       主机: 127.0.0.1  端口: 1025  用户名/密码随意  不勾选 TLS/SSL  将此测试通道的 UUID 写入 MAILPILOT_TEST_SMTP_ID
 
     3. 运行压测:
-       python load_test.py
+       先设置 MAILPILOT_TEST_API_KEY，再运行 python load_test.py
 
 预期结果：
     - API 响应时间应全部 < 500ms（只需 DB 写入，不等 SMTP）
@@ -17,40 +17,41 @@
 """
 
 import asyncio
+import os
 import statistics
 import time
+import uuid
 
 import httpx
 
 # ── 配置区 ─────────────────────────────────────────────────────────────────
-API_KEY = "0db37b6aac21b482a3e5097d865deda4e4744e66448c3afca0cbefafac348a59"
 BASE_URL = "http://localhost:8000"
 
-TOTAL = 100        # 总请求数
-CONCURRENCY = 20   # 最大并发数
-TIMEOUT = 10.0     # 单个请求超时（秒）
+TOTAL = 100  # 总请求数
+CONCURRENCY = 20  # 最大并发数
+TIMEOUT = 10.0  # 单个请求超时（秒）
 
 PAYLOAD_TEMPLATE = {
     "template": "registration_pending",
     "variables": {
         "username": "压测用户",
         "email": "loadtest@example.com",
-        "support_email": "support@goodsmart.com",
+        "support_email": "support@example.com",
     },
 }
 # ──────────────────────────────────────────────────────────────────────────
 
 
-async def send_one(client: httpx.AsyncClient, idx: int) -> dict:
+async def send_one(client: httpx.AsyncClient, idx: int, smtp_id: str) -> dict:
     payload = {
         **PAYLOAD_TEMPLATE,
+        "smtp_config": smtp_id,
         "to": [f"loadtest+{idx}@example.com"],
     }
     t0 = time.monotonic()
     try:
         resp = await client.post(
             f"{BASE_URL}/api/v1/send/template",
-            headers={"X-API-Key": API_KEY},
             json=payload,
         )
         elapsed_ms = (time.monotonic() - t0) * 1000
@@ -61,6 +62,8 @@ async def send_one(client: httpx.AsyncClient, idx: int) -> dict:
 
 
 async def main() -> None:
+    api_key = os.environ["MAILPILOT_TEST_API_KEY"]
+    smtp_id = str(uuid.UUID(os.environ["MAILPILOT_TEST_SMTP_ID"]))
     semaphore = asyncio.Semaphore(CONCURRENCY)
     results: list[dict] = []
     completed = 0
@@ -68,7 +71,7 @@ async def main() -> None:
     async def limited_send(client: httpx.AsyncClient, idx: int) -> None:
         nonlocal completed
         async with semaphore:
-            result = await send_one(client, idx)
+            result = await send_one(client, idx, smtp_id)
             results.append(result)
             completed += 1
             mark = "✓" if result["ok"] else "✗"
@@ -79,7 +82,9 @@ async def main() -> None:
     print(f"端点: POST {BASE_URL}/api/v1/send/template")
     print("-" * 55)
 
-    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+    async with httpx.AsyncClient(
+        timeout=TIMEOUT, headers={"X-API-Key": api_key}, trust_env=False
+    ) as client:
         t_start = time.monotonic()
         await asyncio.gather(*[limited_send(client, i) for i in range(TOTAL)])
         t_total = time.monotonic() - t_start
@@ -97,7 +102,7 @@ async def main() -> None:
     if times:
         p95 = times[int(len(times) * 0.95)]
         p99 = times[min(int(len(times) * 0.99), len(times) - 1)]
-        print(f"\nAPI 响应时间（ms）:")
+        print("\nAPI 响应时间（ms）:")
         print(f"  最小:    {min(times):.1f}")
         print(f"  最大:    {max(times):.1f}")
         print(f"  平均:    {statistics.mean(times):.1f}")
@@ -115,7 +120,7 @@ async def main() -> None:
     print(f"吞吐量:   {TOTAL / t_total:.1f} req/s")
 
     if fail:
-        print(f"\n失败详情（前 5 条）:")
+        print("\n失败详情（前 5 条）:")
         for r in fail[:5]:
             print(f"  {r}")
 

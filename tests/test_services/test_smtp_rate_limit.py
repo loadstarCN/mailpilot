@@ -123,8 +123,8 @@ class TestDailyLimit:
         assert exc.retry_after == hour_earliest + timedelta(hours=1, seconds=5)
 
     @pytest.mark.asyncio
-    async def test_counts_only_sent_status(self):
-        """两个窗口的统计都只算 status='sent' 的任务"""
+    async def test_counts_deliveries_and_reservations(self):
+        """两个窗口都需统计已接受、部分拒收、在途和结果不明的任务"""
         config = make_smtp_config(max_per_day=1000)
         db = make_rate_db(config)
 
@@ -133,6 +133,9 @@ class TestDailyLimit:
         assert len(db.executed_sql) == 2
         for sql in db.executed_sql:
             assert "email_tasks.status = 'sent'" in sql
+            assert "email_tasks.status = 'partial'" in sql
+            assert "email_tasks.status IN ('processing', 'uncertain')" in sql
+            assert "email_tasks.delivery_started_at IS NOT NULL" in sql
         assert any(HOUR_SQL in sql for sql in db.executed_sql)
         assert any(DAY_SQL in sql for sql in db.executed_sql)
 

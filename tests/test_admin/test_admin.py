@@ -1,7 +1,7 @@
 """管理界面功能测试：登录、CSRF 防护"""
 
 import uuid
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -61,9 +61,9 @@ class TestCsrfProtection:
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
+            client.cookies.set("mp_session", token)
             resp = await client.post(
                 "/admin/logout",
-                cookies={"mp_session": token},
                 data={},  # 没有 _csrf_token
             )
             assert resp.status_code == 403
@@ -84,9 +84,9 @@ class TestCsrfProtection:
             base_url="http://test",
             follow_redirects=False,
         ) as client:
+            client.cookies.set("mp_session", session_token)
             resp = await client.post(
                 "/admin/logout",
-                cookies={"mp_session": session_token},
                 data={"_csrf_token": csrf_token},
             )
             # logout 成功后重定向到 login
@@ -104,9 +104,9 @@ class TestCsrfProtection:
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
+            client.cookies.set("mp_session", session_token)
             resp = await client.post(
                 "/admin/logout",
-                cookies={"mp_session": session_token},
                 data={"_csrf_token": "wrong-token"},
             )
             assert resp.status_code == 403

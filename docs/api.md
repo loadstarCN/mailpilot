@@ -4,8 +4,8 @@
 
 Mailpilot 是一个统一邮件发送服务，提供异步邮件队列、模板渲染、发送状态查询等能力。
 
-- **Base URL**：`http://your-server:8000/api/v1`
-- **认证方式**：所有接口均需在请求头中携带 `X-API-Key`
+- **Base URL**：`https://mail.example.com/api/v1`
+- **认证方式**：除 `/health` 和 `/ready` 外，接口均需在请求头中携带 `X-API-Key`
 - **数据格式**：请求与响应均为 `application/json`
 - **发送模式**：异步队列。提交后立即返回 `task_id`，实际发送由后台 Worker 处理
 
@@ -19,7 +19,14 @@ Mailpilot 是一个统一邮件发送服务，提供异步邮件队列、模板�
 X-API-Key: your-api-key-here
 ```
 
-API Key 与项目绑定，所有操作（发送、查询、模板管理）均在该项目的数据隔离范围内。
+每把密钥只对应一个项目。建议业务系统使用发信密钥，模板和 SMTP 管理由独立的管理方负责。
+
+| 密钥 | 权限 |
+|------|------|
+| 发信密钥（`mp_send_` 前缀） | 提交直接或模板邮件、查询与管理本项目任务、读取统计 |
+| 管理密钥（原 API Key） | 上述权限以及模板和 SMTP 配置管理 |
+
+在「项目管理」中生成、重置或撤销发信密钥。明文仅在生成时显示一次。重置该类密钥会使上一把立即失效。停用项目会拒绝新请求并暂停领取排队任务，重新启用后继续处理。已交给 SMTP 的邮件无法撤回。
 
 ---
 
@@ -29,9 +36,11 @@ API Key 与项目绑定，所有操作（发送、查询、模板管理）均在
 |------|------|
 | `pending` | 已入队，等待处理 |
 | `processing` | Worker 正在处理 |
-| `sent` | 发送成功 |
-| `failed` | 已超过最大重试次数，最终失败 |
-| `retry` | 发送失败，等待重试 |
+| `sent` | SMTP 已接受全部收件人，最终入箱仍取决于接收方 |
+| `partial` | 部分收件人被拒收，详情见 `rejected_recipients` |
+| `uncertain` | 投递结果不确定，需要核对 SMTP 日志，系统不会自动重发 |
+| `failed` | 已终止投递，可能是永久拒收或重试耗尽 |
+| `retry` | 等待重试或等待 SMTP 配额恢复 |
 | `cancelled` | 已取消 |
 
 ---
@@ -42,7 +51,7 @@ API Key 与项目绑定，所有操作（发送、查询、模板管理）均在
 
 **POST** `/send`
 
-不使用模板，直接传入邮件内容。
+直接传入邮件内容。提交成功表示任务已创建，最终结果请查询任务。每项正文按 UTF-8 计最多 512,000 字节，主题不得含换行。未指定配置时由 Worker 选择当前启用的默认配置。显式指定的通道如被停用或删除，系统不会自动改走其他通道。定时发送时间必须包含时区。
 
 **请求体**
 
@@ -90,7 +99,7 @@ API Key 与项目绑定，所有操作（发送、查询、模板管理）均在
 
 **POST** `/send/template`
 
-使用预先在管理界面创建的邮件模板发送，模板支持 Jinja2 变量渲染。
+使用已启用的模板。提交时完成校验和渲染，保存主题、HTML 和纯文本快照。后续更新、删除和同名重建模板不改变已入队内容。变量对象序列化后最多 128,000 字节，定时发送时间必须包含时区。
 
 **请求体**
 
@@ -154,6 +163,9 @@ API Key 与项目绑定，所有操作（发送、查询、模板管理）均在
   "retry_count": 0,
   "max_retries": 3,
   "error": null,
+  "next_retry_at": null,
+  "rejected_recipients": null,
+  "retry_task_id": null,
   "created_at": "2026-02-24T10:00:00Z",
   "scheduled_at": null,
   "sent_at": "2026-02-24T10:00:03Z"
@@ -161,6 +173,8 @@ API Key 与项目绑定，所有操作（发送、查询、模板管理）均在
 ```
 
 ---
+
+`rejected_recipients` 按地址记录 SMTP 拒收码和简短原因，例如 `{"later@example.com":{"code":450,"message":"try later"}}`。`partial` 中其余信封收件人已被 SMTP 接受。`sent_at` 表示全部或部分接受时间。`retry_count` 记录本轮失败次数，限流等待不增加该值。
 
 ### 2.2 查询任务列表
 
@@ -170,7 +184,7 @@ API Key 与项目绑定，所有操作（发送、查询、模板管理）均在
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
-| `status` | `string` | 按状态筛选：`pending` / `processing` / `sent` / `failed` / `retry` / `cancelled` |
+| `status` | `string` | 按状态筛选：`pending` / `processing` / `sent` / `failed` / `retry` / `cancelled` / `partial` / `uncertain` |
 | `page` | `integer` | 页码，默认 `1`，最小 `1` |
 | `page_size` | `integer` | 每页数量，默认 `20`，范围 `1~100` |
 
@@ -202,7 +216,7 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 **响应示例**
 
 ```json
-{ "message": "任务已取消" }
+{ "message": "已取消" }
 ```
 
 ---
@@ -216,8 +230,16 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 **响应示例**
 
 ```json
-{ "message": "任务已重新加入队列" }
+{ "message": "已重新加入队列" }
 ```
+
+---
+
+### 2.5 补发临时拒收地址
+
+**POST** `/tasks/{task_id}/retry-rejected`
+
+对 `partial` 任务只补发 SMTP 返回 4xx 的地址，保留原正文、配置、抄送和密送角色。返回 `{"task_id":"补发任务的 UUID"}`。重复请求返回同一编号，原任务保留原结果并通过 `retry_task_id` 关联补发任务。永久拒收地址和已接受地址不会收到补发。没有符合条件的地址时返回 400。补发任务沿用原回调地址，回调中使用新编号。
 
 ---
 
@@ -225,6 +247,8 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 
 模板在管理界面创建后，可通过 API 进行增删改查和预览。
 **模板以 `name` 作为唯一标识**（同项目内唯一），发送时传 `template` 字段填写 name。
+
+模板支持 JSON 字段、下标、条件判断和有界的 `for` 循环。单个模板最多 8 个循环，每个数组或对象不超过 256 项，不允许嵌套循环、递归、调用函数、导入模板或关闭转义。可用过滤器有 `default`、`d`、`upper`、`lower`、`trim`、`length`、`capitalize`、`title`、`e` 和 `escape`。HTML 插值自动转义，主题与纯文本按原文输出。模板名最多 100 个字符，不能含斜杠。语法、变量或渲染结果不符合限制时返回 422。
 
 ### 3.1 获取模板列表
 
@@ -292,7 +316,7 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 
 **PUT** `/templates/{name}`
 
-只传需要修改的字段（支持部分更新）。
+只传需要修改的字段。`body_text`、`description`、`variables` 可传 `null` 清空。停用的模板可以用 `is_active: true` 重新启用。
 
 **请求体（可选字段）**
 
@@ -350,7 +374,7 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 
 ## 四、SMTP 配置管理
 
-通过 API 管理项目的 SMTP 发送配置。每个项目可配置多个 SMTP，支持设置默认配置。
+仅管理密钥可用。每个项目最多一个默认配置。默认允许公网 SMTP 的加密传输，端口为 25、465、587 或 2525。特殊目标必须由服务运维人员显式许可。限额按每个配置的滚动 1 小时和 24 小时计算，包含已接受、部分接受、在途预留和窗口内结果不明的任务。每次提交按邮件计数。
 
 ### 4.1 获取 SMTP 配置列表
 
@@ -396,8 +420,8 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 | `password` | `string` | ✅ | SMTP 密码 |
 | `from_email` | `string` | ✅ | 发件人邮箱 |
 | `name` | `string` | ❌ | 配置名称 |
-| `use_tls` | `boolean` | ❌ | 是否使用 TLS，默认 `true` |
-| `use_ssl` | `boolean` | ❌ | 是否使用 SSL，默认 `false` |
+| `use_tls` | `boolean` | ❌ | 使用 STARTTLS，默认 `true` |
+| `use_ssl` | `boolean` | ❌ | 使用隐式 TLS，默认 `false`，开启时优先于 STARTTLS |
 | `from_name` | `string` | ❌ | 发件人显示名称 |
 | `max_per_hour` | `integer` | ❌ | 每小时最大发送数，默认 `100` |
 | `max_per_day` | `integer` | ❌ | 每天最大发送数（按滚动 24 小时计），默认 `null`；`null` / `0` 表示不限 |
@@ -409,7 +433,7 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 
 **PUT** `/config/smtp/{config_id}`
 
-只传需要修改的字段（支持部分更新），响应返回完整配置对象。`max_per_day` 显式传 `null` 或 `0` 表示改为不限。
+只传需要修改的字段。更改主机、端口、用户名或传输模式时必须重新提供非空密码。响应不包含密码。`name` 和 `from_name` 可传 `null` 清空。`max_per_day` 显式传 `null` 或 `0` 表示改为不限。
 
 ---
 
@@ -436,15 +460,15 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 
 **GET** `/stats`
 
-返回今日、本周、本月的发送数量、成功数、失败数。
+按数据库时区返回今日、本周和本月统计。`total`、`success`、`failed`、`partial` 和 `uncertain` 以创建时间分组，反映任务当前状态。`sent_in_period` 以 `sent_at` 计算本期被 SMTP 全部接受的任务数，含此前创建的任务。
 
 **响应示例**
 
 ```json
 {
-  "today": { "total": 120, "success": 118, "failed": 2 },
-  "week":  { "total": 850, "success": 840, "failed": 10 },
-  "month": { "total": 3200, "success": 3180, "failed": 20 }
+  "today": { "total": 120, "success": 118, "failed": 2, "partial": 0, "uncertain": 0, "sent_in_period": 118 },
+  "week":  { "total": 850, "success": 840, "failed": 10, "partial": 0, "uncertain": 0, "sent_in_period": 840 },
+  "month": { "total": 3200, "success": 3180, "failed": 20, "partial": 0, "uncertain": 0, "sent_in_period": 3180 }
 }
 ```
 
@@ -464,18 +488,28 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 
 ---
 
+### 5.3 就绪检查
+
+**GET** `/ready`
+
+无需认证。数据库可查询、Worker 正在运行且近期成功轮询时返回 200 和 `{"status":"ok"}`，否则返回 503。此检查不连接 SMTP。
+
+---
+
 ## 六、Webhook 回调
 
-发送请求时传入 `webhook_url`，任务状态变更后系统会向该地址发送 POST 请求。
+发送请求时传入 `webhook_url`，Worker 写回结果后会尝试向该地址发送 POST 请求。
 
 ### 触发时机
 
 | 触发条件 | `status` 值 | 说明 |
 |---------|------------|------|
 | 邮件发送成功 | `sent` | SMTP 服务器接受了邮件 |
-| 达到最大重试次数仍失败 | `failed` | 已不再重试，最终失败 |
+| 部分拒收 | `partial` | 通过任务查询读取拒收明细 |
+| SMTP 交互中断且结果未知 | `uncertain` | 核实前避免再次投递 |
+| 永久拒收或用尽重试 | `failed` | 已不再重试，最终失败 |
 
-> 注意：`retry`（等待重试中）状态**不触发**回调，仅最终结果触发。
+> 等待重试、取消、迁移和超时恢复处理不会触发回调。
 
 ### 回调请求格式
 
@@ -504,11 +538,13 @@ Mailpilot 向 `webhook_url` 发送 **HTTP POST** 请求，`Content-Type: applica
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `task_id` | `string` | 任务 UUID |
-| `status` | `string` | `sent`（成功）或 `failed`（最终失败） |
+| `status` | `string` | `sent`、`failed`、`partial` 或 `uncertain` |
 | `error` | `string \| null` | 失败原因，成功时为 `null` |
 
 ### 注意事项
 
+- 只支持公网 HTTP(S) 地址，最多 500 个字符，不能包含凭据或片段。建议使用 HTTPS。服务核验全部解析地址且不跟随重定向。
+- 回调使用独立的有界内存队列，进程退出或队列满时可能丢失。接收端应按任务编号去重并查询任务确认结果。
 - 回调超时为 **10 秒**，超时或失败后**不重试**，请确保接收端能快速响应（立即返回 200，异步处理业务逻辑）
 - 如不需要实时回调，可改用轮询 `GET /tasks/{task_id}` 查询状态
 
@@ -582,7 +618,7 @@ app.post('/hooks/email-status', (req, res) => {
 
 ## 七、错误响应
 
-所有接口在出错时返回统一格式：
+错误响应含 `detail`。字段校验错误会返回含 `loc`、`msg` 和 `type` 的列表，其他业务错误使用字符串。
 
 ```json
 {
@@ -594,6 +630,9 @@ app.post('/hooks/email-status', (req, res) => {
 |------------|------|
 | `400` | 请求参数错误（如 smtp_config 不是有效 UUID） |
 | `401` | API Key 无效或缺失 |
+| `403` | 发信密钥不能管理模板或 SMTP |
+| `409` | 唯一约束冲突或关联记录已变化 |
+| `503` | 依赖或 Worker 暂未就绪 |
 | `404` | 资源不存在（模板、任务） |
 | `422` | 请求体格式错误（字段类型不匹配等） |
 | `500` | 服务器内部错误 |
@@ -607,7 +646,7 @@ app.post('/hooks/email-status', (req, res) => {
 ```python
 import httpx
 
-BASE_URL = "http://your-server:8000/api/v1"
+BASE_URL = "https://mail.example.com/api/v1"
 API_KEY  = "your-api-key-here"
 
 headers = {"X-API-Key": API_KEY}
@@ -636,7 +675,7 @@ print(result.json()["status"])  # sent / failed / pending ...
 ### JavaScript / Node.js
 
 ```js
-const BASE_URL = 'http://your-server:8000/api/v1';
+const BASE_URL = 'https://mail.example.com/api/v1';
 const API_KEY  = 'your-api-key-here';
 
 const headers = {
@@ -669,7 +708,7 @@ console.log(await status.json());
 
 ```bash
 # 模板发送
-curl -X POST http://your-server:8000/api/v1/send/template \
+curl -X POST https://mail.example.com/api/v1/send/template \
   -H "X-API-Key: your-api-key-here" \
   -H "Content-Type: application/json" \
   -d '{
@@ -683,7 +722,7 @@ curl -X POST http://your-server:8000/api/v1/send/template \
   }'
 
 # 查询任务状态
-curl http://your-server:8000/api/v1/tasks/{task_id} \
+curl https://mail.example.com/api/v1/tasks/{task_id} \
   -H "X-API-Key: your-api-key-here"
 ```
 

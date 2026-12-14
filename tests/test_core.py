@@ -3,10 +3,10 @@
 import time
 
 import pytest
+from cryptography.fernet import InvalidToken
 
 from app.core.security import CryptoService, hash_password, verify_password
 from app.core.session import SessionManager
-
 
 # ---- CryptoService (Fernet SMTP 密码加密) ----
 
@@ -23,7 +23,7 @@ class TestCryptoService:
         crypto1 = CryptoService("key-1")
         crypto2 = CryptoService("key-2")
         encrypted = crypto1.encrypt("password")
-        with pytest.raises(Exception):
+        with pytest.raises(InvalidToken):
             crypto2.decrypt(encrypted)
 
     def test_same_key_always_works(self):

@@ -6,6 +6,7 @@ class WorkerState:
         self.running: bool = False
         self.active_count: int = 0
         self.started_at: float | None = None
+        self.last_poll: float | None = None
 
     @property
     def uptime_seconds(self) -> float:

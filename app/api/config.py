@@ -3,6 +3,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core.auth import require_management
 from ..models.project import Project
 from ..schemas.smtp_config import (
     SmtpConfigCreate,
@@ -11,7 +12,7 @@ from ..schemas.smtp_config import (
     SmtpTestResponse,
 )
 from ..services import smtp_service
-from .deps import get_current_project, get_db
+from .deps import get_db
 
 router = APIRouter(prefix="/config/smtp", tags=["config"])
 
@@ -19,7 +20,7 @@ router = APIRouter(prefix="/config/smtp", tags=["config"])
 @router.get("", response_model=list[SmtpConfigResponse])
 async def list_smtp_configs(
     db: AsyncSession = Depends(get_db),
-    project: Project = Depends(get_current_project),
+    project: Project = Depends(require_management),
 ):
     return await smtp_service.list_smtp_configs(db, project.id)
 
@@ -28,24 +29,9 @@ async def list_smtp_configs(
 async def create_smtp_config(
     req: SmtpConfigCreate,
     db: AsyncSession = Depends(get_db),
-    project: Project = Depends(get_current_project),
+    project: Project = Depends(require_management),
 ):
-    config = await smtp_service.create_smtp_config(
-        db,
-        project.id,
-        name=req.name,
-        host=req.host,
-        port=req.port,
-        username=req.username,
-        password=req.password,
-        use_tls=req.use_tls,
-        from_email=str(req.from_email),
-        from_name=req.from_name,
-        max_per_hour=req.max_per_hour,
-        max_per_day=req.max_per_day,
-        is_default=req.is_default,
-    )
-    return config
+    return await smtp_service.create_smtp_config(db, project.id, **req.model_dump())
 
 
 @router.put("/{config_id}", response_model=SmtpConfigResponse)
@@ -53,14 +39,14 @@ async def update_smtp_config(
     config_id: uuid.UUID,
     req: SmtpConfigUpdate,
     db: AsyncSession = Depends(get_db),
-    project: Project = Depends(get_current_project),
+    project: Project = Depends(require_management),
 ):
     existing = await smtp_service.get_smtp_config(db, config_id)
     if not existing or existing.project_id != project.id:
         raise HTTPException(status_code=404, detail="配置不存在")
-    updated = await smtp_service.update_smtp_config(
-        db, config_id, **req.model_dump(exclude_unset=True)
-    )
+    updated = await smtp_service.update_smtp_config(db, config_id, **req.changes())
+    if updated is None:
+        raise HTTPException(status_code=404, detail="配置不存在")
     return updated
 
 
@@ -68,7 +54,7 @@ async def update_smtp_config(
 async def test_smtp_config(
     config_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    project: Project = Depends(get_current_project),
+    project: Project = Depends(require_management),
 ):
     existing = await smtp_service.get_smtp_config(db, config_id)
     if not existing or existing.project_id != project.id:

@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% set active_page = "projects" %}
+{% block title %}发信密钥 - Mailpilot{% endblock %}
+{% block content %}
+<h2 class="page-title">发信密钥</h2>
+<section class="card">
+    <p>请立即保存 {{ project_name }} 的发信密钥。离开此页后无法再次查看。</p>
+    <p>此密钥允许发信、查询统计、查询和管理任务，不允许管理模板或 SMTP 配置。</p>
+    <input class="form-input" readonly aria-label="发信密钥" value="{{ key }}" onclick="this.select()">
+    <p><a class="btn btn-primary" href="/admin/projects">返回项目管理</a></p>
+</section>
+{% endblock %}

@@ -25,9 +25,9 @@ async def dashboard(
     project_ranking = await stats_service.get_project_ranking(db)
 
     return templates.TemplateResponse(
+        request,
         "dashboard/index.html",
         {
-            "request": request,
             "admin": admin,
             "overview": overview,
             "queue_depth": queue_depth,

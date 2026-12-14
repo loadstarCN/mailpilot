@@ -24,7 +24,9 @@ async def get_task(
     return task
 
 
-TaskStatus = Literal["pending", "processing", "sent", "failed", "retry", "cancelled"]
+TaskStatus = Literal[
+    "pending", "processing", "sent", "failed", "retry", "cancelled", "partial", "uncertain"
+]
 
 
 @router.get("", response_model=TaskListResponse)
@@ -63,3 +65,15 @@ async def retry_task(
     if not success:
         raise HTTPException(status_code=400, detail=msg)
     return {"message": msg}
+
+
+@router.post("/{task_id}/retry-rejected")
+async def retry_rejected(
+    task_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    project: Project = Depends(get_current_project),
+):
+    new_id = await task_service.retry_rejected(db, task_id, project.id)
+    if new_id is None:
+        raise HTTPException(status_code=400, detail="没有可补发的临时拒收地址或原通道已删除")
+    return {"task_id": new_id}

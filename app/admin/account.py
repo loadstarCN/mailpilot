@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..db.session import get_db
 from ..models.admin import Admin
 from ..services import admin_service
-from .deps import get_current_admin, get_flash, set_flash
+from .deps import get_current_admin, get_flash, session_manager
 
 router = APIRouter(prefix="/account")
 templates = Jinja2Templates(directory="templates")
@@ -19,8 +19,9 @@ async def change_password_page(
 ):
     flash = get_flash(request)
     response = templates.TemplateResponse(
+        request,
         "account/change_password.html",
-        {"request": request, "admin": admin, "flash": flash},
+        {"admin": admin, "flash": flash},
     )
     if flash:
         response.delete_cookie("mp_flash")
@@ -38,30 +39,28 @@ async def change_password_submit(
     new_password = form.get("new_password", "")
     confirm_password = form.get("confirm_password", "")
 
-    if new_password != confirm_password:
+    if not isinstance(old_password, str) or new_password != confirm_password:
         return templates.TemplateResponse(
+            request,
             "account/change_password.html",
             {
-                "request": request,
                 "admin": admin,
                 "error": "两次输入的新密码不一致",
             },
         )
 
-    success, message = await admin_service.change_password(
-        db, admin.id, old_password, new_password
-    )
+    success, message = await admin_service.change_password(db, admin.id, old_password, new_password)
 
     if not success:
         return templates.TemplateResponse(
+            request,
             "account/change_password.html",
             {
-                "request": request,
                 "admin": admin,
                 "error": message,
             },
         )
 
-    response = RedirectResponse(url="/admin/account/change-password", status_code=303)
-    set_flash(response, message)
+    response = RedirectResponse(url="/admin/login", status_code=303)
+    response.delete_cookie(session_manager.cookie_name, path="/admin")
     return response

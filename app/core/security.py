@@ -24,4 +24,11 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, hashed: str) -> bool:
+    if not password or len(password.encode()) > 72:
+        return False
     return bcrypt.checkpw(password.encode(), hashed.encode())
+
+
+def validate_admin_password(password: str) -> None:
+    if not isinstance(password, str) or len(password.strip()) < 12 or len(password.encode()) > 72:
+        raise ValueError("管理员密码至少 12 个字符，UTF-8 编码后不超过 72 字节")

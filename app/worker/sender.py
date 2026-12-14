@@ -1,9 +1,12 @@
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
-from email.utils import formatdate, make_msgid
+import asyncio
+from email.message import EmailMessage
+from email.utils import formataddr, formatdate, make_msgid
 
 import aiosmtplib
+from aiosmtplib.errors import SMTPConnectTimeoutError
 
+from ..config import settings
+from ..core.outbound import smtp_connection_options
 from ..models.smtp_config import SmtpConfig
 from ..services.smtp_service import decrypt_password
 
@@ -17,47 +20,49 @@ async def send_email(
     cc_addrs: list[str] | None = None,
     bcc_addrs: list[str] | None = None,
     reply_to: str | None = None,
-) -> None:
-    msg = MIMEMultipart("alternative")
-    msg["From"] = (
-        f"{smtp_config.from_name} <{smtp_config.from_email}>"
-        if smtp_config.from_name
-        else smtp_config.from_email
-    )
-    msg["To"] = ", ".join(to_addrs)
+    task_id=None,
+) -> dict:
+    msg = EmailMessage()
+    msg["From"] = formataddr((smtp_config.from_name or "", smtp_config.from_email))
+    msg["To"] = ", ".join(to_addrs) if to_addrs else "undisclosed-recipients:;"
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=True)
-    # 用发件域名生成 Message-ID,避免暴露主机名且利于送达率
-    msg["Message-ID"] = make_msgid(domain=smtp_config.from_email.rpartition("@")[2])
-
+    domain = smtp_config.from_email.rpartition("@")[2]
+    msg["Message-ID"] = f"<{task_id}@{domain}>" if task_id else make_msgid(domain=domain)
     if cc_addrs:
         msg["Cc"] = ", ".join(cc_addrs)
     if reply_to:
         msg["Reply-To"] = reply_to
-
     if body_text:
-        msg.attach(MIMEText(body_text, "plain", "utf-8"))
+        msg.set_content(body_text)
     if body_html:
-        msg.attach(MIMEText(body_html, "html", "utf-8"))
+        msg.add_alternative(body_html, subtype="html")
+    if not body_html and not body_text:
+        raise ValueError("邮件正文为空")
 
-    all_recipients = list(to_addrs)
-    if cc_addrs:
-        all_recipients.extend(cc_addrs)
-    if bcc_addrs:
-        all_recipients.extend(bcc_addrs)
-
+    recipients = list(dict.fromkeys([*to_addrs, *(cc_addrs or ()), *(bcc_addrs or ())]))
     password = decrypt_password(smtp_config.password)
+    connecting = True
+    try:
+        async with asyncio.timeout(settings.smtp_timeout):
+            options = await smtp_connection_options(smtp_config)
+            connecting = False
+            refused, _ = await aiosmtplib.send(
+                msg,
+                **options,
+                username=smtp_config.username,
+                password=password,
+                recipients=recipients,
+            )
+    except TimeoutError as exc:
+        if connecting:
+            raise SMTPConnectTimeoutError("SMTP 连接超时") from exc
+        raise
+    return refusal_details(refused)
 
-    # use_ssl=True → 隐式 SSL（端口 465）
-    # use_tls=True → STARTTLS（端口 587）
-    # 两者均 False → 明文
-    await aiosmtplib.send(
-        msg,
-        hostname=smtp_config.host,
-        port=smtp_config.port,
-        username=smtp_config.username,
-        password=password,
-        use_tls=smtp_config.use_ssl,
-        start_tls=smtp_config.use_tls and not smtp_config.use_ssl,
-        recipients=all_recipients,
-    )
+
+def refusal_details(refused: dict) -> dict:
+    return {
+        address: {"code": reply.code, "message": str(reply.message).replace("\x00", "")[:256]}
+        for address, reply in refused.items()
+    }

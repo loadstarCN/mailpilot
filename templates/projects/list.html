@@ -14,7 +14,8 @@
         <thead>
             <tr>
                 <th>项目名称</th>
-                <th>API Key</th>
+                <th>管理密钥</th>
+                <th>发信密钥</th>
                 <th style="text-align:center">状态</th>
                 <th>创建时间</th>
                 <th style="text-align:center">操作</th>
@@ -50,6 +51,16 @@
                             </svg>
                         </button>
                     </div>
+                </td>
+                <td>
+                    <form method="post" action="/admin/projects/{{ p.id }}/sender-key"
+                          {% if p.sender_key_hash %}onsubmit="return confirm('继续将使当前发信密钥立即失效，确认操作？')"{% endif %}>
+                        <input type="hidden" name="_csrf_token" value="{{ request.state.csrf_token }}">
+                        <button class="btn btn-primary" name="action" value="issue">{{ '重置' if p.sender_key_hash else '生成' }}</button>
+                        {% if p.sender_key_hash %}
+                        <button class="btn btn-secondary" name="action" value="revoke">撤销</button>
+                        {% endif %}
+                    </form>
                 </td>
                 <td style="text-align:center">
                     {% if p.is_active %}
@@ -89,7 +100,7 @@
             </tr>
             {% endfor %}
             {% if not projects %}
-            <tr><td colspan="5" style="text-align:center;padding:40px 18px;color:var(--text-muted)">暂无项目</td></tr>
+            <tr><td colspan="6" style="text-align:center;padding:40px 18px;color:var(--text-muted)">暂无项目</td></tr>
             {% endif %}
         </tbody>
     </table>
