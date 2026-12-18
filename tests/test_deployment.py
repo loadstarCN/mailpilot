@@ -2,10 +2,30 @@
 
 import os
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from scripts import deploy
+
+
+def test_migration_cli_finds_guards_outside_repo(tmp_path):
+    # 独立入口不会像 python -m 自动把仓库根目录加入导入路径。heads 不连接数据库。
+    root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        item for item in sys.path if item and Path(item).resolve() != root
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", str(root / "alembic.ini"), "heads"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "(head)" in result.stdout
 
 
 @pytest.fixture
