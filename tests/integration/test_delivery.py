@@ -14,7 +14,7 @@ from app.worker.state import worker_state
 
 
 @pytest.mark.parametrize("window", ["hour", "day"])
-async def test_parallel_quota_reservations(database, configure, enqueue, claim, window):
+async def test_parallel_quota_reservations(smtp_mock, database, configure, enqueue, claim, window):
     await configure(**{f"max_per_{window}": 1})
     for _ in range(4):
         await enqueue()
@@ -29,7 +29,7 @@ async def test_parallel_quota_reservations(database, configure, enqueue, claim, 
         await release.wait()
         return {}, "queued"
 
-    aiosmtplib.send.side_effect = send
+    smtp_mock.side_effect = send
     first = asyncio.create_task(worker.process_task(jobs[0].id, jobs[0].claim_id))
     try:
         await asyncio.wait_for(sending.wait(), 5)
@@ -39,7 +39,7 @@ async def test_parallel_quota_reservations(database, configure, enqueue, claim, 
     finally:
         release.set()
         await first
-    assert aiosmtplib.send.await_count == 1
+    assert smtp_mock.await_count == 1
     async with database() as db:
         items = (await db.scalars(select(EmailTask))).all()
     assert sum(t.status == "sent" for t in items) == 1
@@ -52,7 +52,9 @@ async def test_parallel_quota_reservations(database, configure, enqueue, claim, 
     )
 
 
-async def test_stale_worker_cannot_send_or_rewrite(database, configure, enqueue, claim, project):
+async def test_stale_worker_cannot_send_or_rewrite(
+    smtp_mock, database, configure, enqueue, claim, project
+):
     await configure()
     job = await enqueue()
     first = await claim()
@@ -66,14 +68,14 @@ async def test_stale_worker_cannot_send_or_rewrite(database, configure, enqueue,
     second = await claim()
     assert first.id == second.id and first.claim_id != second.claim_id
     await worker.process_task(first.id, first.claim_id)
-    assert not aiosmtplib.send.called
+    assert not smtp_mock.called
     await worker.process_task(second.id, second.claim_id)
-    assert aiosmtplib.send.await_count == 1
+    assert smtp_mock.await_count == 1
     async with database() as db:
         assert (await db.get(EmailTask, job.id)).status == "sent"
 
 
-async def test_interrupted_delivery_is_not_resent(database, configure, enqueue, claim):
+async def test_interrupted_delivery_is_not_resent(smtp_mock, database, configure, enqueue, claim):
     await configure()
     await enqueue()
     first = await claim()
@@ -86,13 +88,15 @@ async def test_interrupted_delivery_is_not_resent(database, configure, enqueue, 
         await worker.recover_stale_tasks(db)
     assert await claim() is None
     await worker.process_task(first.id, first.claim_id)
-    assert not aiosmtplib.send.called
+    assert not smtp_mock.called
     async with database() as db:
         assert (await db.get(EmailTask, first.id)).status == "uncertain"
         assert not (await task_service.retry_task(db, first.id))[0]
 
 
-async def test_disabled_project_and_cancelled_job(database, configure, enqueue, claim, project):
+async def test_disabled_project_and_cancelled_job(
+    smtp_mock, database, configure, enqueue, claim, project
+):
     await configure()
     job = await enqueue()
     async with database() as db:
@@ -102,11 +106,13 @@ async def test_disabled_project_and_cancelled_job(database, configure, enqueue, 
         assert (await task_service.cancel_task(db, job.id, project.id))[0]
     assert await claim() is None
     await worker.process_task(job.id)
-    assert not aiosmtplib.send.called
+    assert not smtp_mock.called
 
 
 @pytest.mark.parametrize("delete", [False, True])
-async def test_invalid_explicit_route_never_falls_back(database, configure, enqueue, claim, delete):
+async def test_invalid_explicit_route_never_falls_back(
+    smtp_mock, database, configure, enqueue, claim, delete
+):
     await configure()
     old = await configure(is_default=False)
     await enqueue(smtp_config_id=old.id, max_retries=0)
@@ -117,12 +123,14 @@ async def test_invalid_explicit_route_never_falls_back(database, configure, enqu
             await smtp_service.update_smtp_config(db, old.id, is_active=False)
     first = await claim()
     await worker.process_task(first.id)
-    assert not aiosmtplib.send.called
+    assert not smtp_mock.called
     async with database() as db:
         assert (await db.get(EmailTask, first.id)).status == "failed"
 
 
-async def test_decryption_failure_does_not_report_success(database, configure, enqueue, claim):
+async def test_decryption_failure_does_not_report_success(
+    smtp_mock, database, configure, enqueue, claim
+):
     smtp = await configure()
     async with database() as db:
         await db.execute(
@@ -132,7 +140,7 @@ async def test_decryption_failure_does_not_report_success(database, configure, e
     await enqueue(max_retries=0, webhook_url="https://example.invalid/notify")
     job = await claim()
     await worker.process_task(job.id)
-    assert not aiosmtplib.send.called
+    assert not smtp_mock.called
     async with database() as db:
         result = await db.get(EmailTask, job.id)
         assert result.status == "failed" and result.error and not result.sent_at
@@ -140,13 +148,13 @@ async def test_decryption_failure_does_not_report_success(database, configure, e
 
 
 async def test_partial_refusal_is_accounted_and_visible(
-    database, configure, enqueue, claim, client
+    smtp_mock, database, configure, enqueue, claim, client
 ):
     await configure(max_per_day=1)
     await enqueue(
         to_addrs=["a@example.com", "b@example.com"], webhook_url="https://example.invalid"
     )
-    aiosmtplib.send.return_value = ({"b@example.com": SMTPResponse(550, "unknown")}, "ok")
+    smtp_mock.return_value = ({"b@example.com": SMTPResponse(550, "unknown")}, "ok")
     job = await claim()
     await worker.process_task(job.id)
     item = (await client.get(f"/api/v1/tasks/{job.id}")).json()
@@ -156,10 +164,10 @@ async def test_partial_refusal_is_accounted_and_visible(
     assert (await client.post(f"/api/v1/tasks/{job.id}/retry")).status_code == 400
     await enqueue()
     await worker.process_task((await claim()).id)
-    assert aiosmtplib.send.await_count == 1
+    assert smtp_mock.await_count == 1
 
 
-async def test_worker_limit_and_callback_drain(configure, enqueue, monkeypatch):
+async def test_worker_limit_and_callback_drain(smtp_mock, configure, enqueue, monkeypatch):
     await configure()
     for _ in range(3):
         await enqueue(webhook_url="https://example.invalid/notify")
@@ -175,7 +183,7 @@ async def test_worker_limit_and_callback_drain(configure, enqueue, monkeypatch):
         peak = max(peak, active)
         await asyncio.sleep(0.08)
         active -= 1
-        if aiosmtplib.send.await_count == 3:
+        if smtp_mock.await_count == 3:
             delivered.set()
         return {}, "queued"
 
@@ -183,7 +191,7 @@ async def test_worker_limit_and_callback_drain(configure, enqueue, monkeypatch):
         await unblock.wait()
         return 204
 
-    aiosmtplib.send.side_effect = slow_smtp
+    smtp_mock.side_effect = slow_smtp
     worker.post_webhook.side_effect = blocked_webhook
     polling = asyncio.create_task(worker.worker_loop())
     try:
@@ -197,6 +205,7 @@ async def test_worker_limit_and_callback_drain(configure, enqueue, monkeypatch):
 
 
 async def test_retry_temporary_recipient_once_without_exposing_bcc(
+    smtp_mock,
     database,
     configure,
     enqueue,
@@ -211,7 +220,7 @@ async def test_retry_temporary_recipient_once_without_exposing_bcc(
         subject="original",
         body_text="original body",
     )
-    aiosmtplib.send.return_value = (
+    smtp_mock.return_value = (
         {
             "gone@example.com": SMTPResponse(550, "not available"),
             "later@example.com": SMTPResponse(450, "try later"),
@@ -227,11 +236,13 @@ async def test_retry_temporary_recipient_once_without_exposing_bcc(
     assert len(ids) == 1
     followup = await claim()
     assert str(followup.id) in ids and await claim() is None
-    assert followup.requested_smtp_id == smtp.id and followup.to_addrs == []
-    assert followup.cc_addrs is None and followup.bcc_addrs == ["later@example.com"]
-    aiosmtplib.send.return_value = ({}, "accepted")
+    async with database() as db:
+        child = await db.get(EmailTask, followup.id)
+        assert child.requested_smtp_id == smtp.id and child.to_addrs == []
+        assert child.cc_addrs is None and child.bcc_addrs == ["later@example.com"]
+    smtp_mock.return_value = ({}, "accepted")
     await worker.process_task(followup.id)
-    call = aiosmtplib.send.await_args
+    call = smtp_mock.await_args
     assert call.kwargs["recipients"] == ["later@example.com"]
     msg = call.args[0]
     assert "later@example.com" not in str(msg)
@@ -244,10 +255,10 @@ async def test_retry_temporary_recipient_once_without_exposing_bcc(
 
 
 @pytest.mark.parametrize(("code", "state"), [(450, "retry"), (550, "failed")])
-async def test_all_recipients_refused(configure, enqueue, claim, database, code, state):
+async def test_all_recipients_refused(smtp_mock, configure, enqueue, claim, database, code, state):
     await configure()
     await enqueue()
-    aiosmtplib.send.side_effect = aiosmtplib.errors.SMTPRecipientsRefused(
+    smtp_mock.side_effect = aiosmtplib.errors.SMTPRecipientsRefused(
         [
             aiosmtplib.errors.SMTPRecipientRefused(code, "rejected", "test@example.com"),
         ]
@@ -270,11 +281,11 @@ async def test_all_recipients_refused(configure, enqueue, claim, database, code,
     ],
 )
 async def test_ambiguous_submission_never_requeued(
-    configure, enqueue, claim, database, error, expected
+    smtp_mock, configure, enqueue, claim, database, error, expected
 ):
     await configure()
     await enqueue()
-    aiosmtplib.send.side_effect = error
+    smtp_mock.side_effect = error
     job = await claim()
     await worker.process_task(job.id)
     async with database() as db:
@@ -305,7 +316,7 @@ async def test_concurrent_default_assignment_keeps_one_usable_route(
 
 
 async def test_admin_stop_between_claim_and_reservation(
-    database, configure, enqueue, claim, project
+    smtp_mock, database, configure, enqueue, claim, project
 ):
     await configure()
     job = await enqueue()
@@ -313,18 +324,18 @@ async def test_admin_stop_between_claim_and_reservation(
     async with database() as db:
         await project_service.update_project(db, project.id, is_active=False)
     await worker.process_task(job.id, first.claim_id)
-    assert not aiosmtplib.send.called and await claim() is None
+    assert not smtp_mock.called and await claim() is None
     async with database() as db:
         item = await db.get(EmailTask, job.id)
         assert item.status == "retry" and item.retry_count == 0 and item.claim_id is None
         await project_service.update_project(db, project.id, is_active=True)
     second = await claim()
     await worker.process_task(second.id, second.claim_id)
-    assert aiosmtplib.send.await_count == 1
+    assert smtp_mock.await_count == 1
 
 
 async def test_unfinished_legacy_template_cannot_bind_to_replacement(
-    client, configure, enqueue, claim
+    smtp_mock, client, configure, enqueue, claim
 ):
     await configure()
     job = await enqueue(template_id="old", body_text=None, body_html=None, max_retries=0)
@@ -338,11 +349,11 @@ async def test_unfinished_legacy_template_cannot_bind_to_replacement(
     )
     assert response.status_code == 201
     await worker.process_task((await claim()).id)
-    assert not aiosmtplib.send.called
+    assert not smtp_mock.called
     assert (await client.get(f"/api/v1/tasks/{job.id}")).json()["status"] == "failed"
 
 
-async def test_claim_and_cancel_cannot_both_succeed(database, project, enqueue, claim):
+async def test_claim_and_cancel_cannot_both_succeed(smtp_mock, database, project, enqueue, claim):
     async def cancel(job_id):
         async with database() as db:
             return await task_service.cancel_task(db, job_id, project.id)
@@ -354,10 +365,11 @@ async def test_claim_and_cancel_cannot_both_succeed(database, project, enqueue, 
         async with database() as db:
             state = (await db.get(EmailTask, job.id)).status
             assert state == ("cancelled" if cancelled else "processing")
-    assert not aiosmtplib.send.called
+    assert not smtp_mock.called
 
 
 async def test_deleted_route_cannot_receive_followup(
+    smtp_mock,
     configure,
     enqueue,
     claim,
@@ -367,11 +379,11 @@ async def test_deleted_route_cannot_receive_followup(
     await configure()
     explicit = await configure(is_default=False)
     await enqueue(smtp_config_id=explicit.id, to_addrs=["ok@example.com", "later@example.com"])
-    aiosmtplib.send.return_value = ({"later@example.com": SMTPResponse(450, "try later")}, "ok")
+    smtp_mock.return_value = ({"later@example.com": SMTPResponse(450, "try later")}, "ok")
     job = await claim()
     await worker.process_task(job.id)
     async with database() as db:
         await smtp_service.delete_smtp_config(db, explicit.id)
     response = await client.post(f"/api/v1/tasks/{job.id}/retry-rejected")
     assert response.status_code == 400 and await claim() is None
-    assert aiosmtplib.send.await_count == 1
+    assert smtp_mock.await_count == 1

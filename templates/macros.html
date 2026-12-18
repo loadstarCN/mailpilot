@@ -1,0 +1,153 @@
+{% set paths = {
+    'plane':'M3 10 21 3l-7 18-3-8-8-3Zm8 3L21 3',
+    'dashboard':'M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z',
+    'monitoring':'M2 12h5l3-8 4 16 3-8h5',
+    'tasks':'M5 4h14v17H5zM9 3h6v3H9zM9 11h6M9 16h4',
+    'projects':'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18',
+    'smtp-configs':'M3 4h18v6H3zM3 14h18v6H3zM7 7h.5M7 17h.5M15 7h2M15 17h2',
+    'templates':'M3 5h18v14H3zM3 6l9 7 9-7',
+    'api-docs':'M7 7l-5 5 5 5M17 7l5 5-5 5M14 3l-4 18',
+    'key':'M14 12a5.5 5.5 0 1 0-2-2L3 19v2h4v-2h3v-3ZM17 7h.1',
+    'user':'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-12 13a8 7 0 0 1 16 0',
+    'logout':'M10 4H4v16h6M10 12h11m-4-4 4 4-4 4',
+    'sun':'M16 12a4 4 0 1 0-8 0 4 4 0 1 0 8 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19',
+    'moon':'M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z',
+    'menu':'M3 6h18M3 12h18M3 18h18',
+    'close':'M6 6l12 12M18 6 6 18',
+    'arrow':'M4 12h16m-6-6 6 6-6 6',
+    'prev':'M15 5l-7 7 7 7',
+    'next':'M9 5l7 7-7 7',
+    'add':'M5 12h14M12 5v14',
+    'copy':'M9 9h11v12H9zM4 15V4h11',
+    'edit':'M3 21l5-1L21 7l-4-4L4 16ZM14 6l4 4M3 21h17',
+    'delete':'M3 6h18M6 6l1 15h10l1-15M9 5V3h6v2M10 10v7m4-7v7',
+    'eye':'M2 12c5-10 15-10 20 0-5 10-15 10-20 0ZM15 12a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z',
+    'search':'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6',
+    'check':'m4 12 5 5L20 6',
+    'pending':'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2',
+    'processing':'M4 12a8 8 0 1 1 8 8M4 17v.1M7 20v.1',
+    'sent':'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-13 0 3 3 5-6',
+    'failed':'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM9 9l6 6M15 9l-6 6',
+    'retry':'M3 5v6h6M3 11a9 9 0 1 1 2 7',
+    'uncertain':'M3 20 12 4l9 16H3ZM12 10v4m0 3v.1',
+    'partial':'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 3v18M16 8v8',
+    'cancelled':'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM6 6l12 12',
+    'shield':'M3 6l9-3 9 3c0 9-3 13-9 16C6 19 3 15 3 6Zm5 6 3 3 5-6',
+    'info':'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 11v5M12 7v.2',
+    'calendar':'M3 5h18v16H3zM3 10h18M8 3v4M16 3v4',
+    'chart':'M4 20V10M12 20V4M20 20v-7',
+    'filter':'M3 6h5m4 0h9M3 17h10m4 0h4M8 4h4v4H8zM13 15h4v4h-4z'
+} %}
+{% macro icon(name) -%}
+<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true"><path d="{{ paths[name] }}"/></svg>
+{%- endmacro %}
+
+{% macro brand() -%}
+<a href="/admin/dashboard" class="brand"><span class="symbol">{{ icon('plane') }}</span><span>Olive <b>Mailpilot</b></span></a>
+{%- endmacro %}
+
+{% macro csrf() -%}
+<input type="hidden" name="_csrf_token" value="{{ request.state.csrf_token }}">
+{%- endmacro %}
+
+{% macro status(value) -%}
+<span class="badge {{ value }}">{{ icon(value) }}{{ status_labels.get(value,value) }}</span>
+{%- endmacro %}
+
+{% macro active(enabled) -%}
+<span class="badge {{ 'sent' if enabled else 'cancelled' }}"><i class="dot"></i>{{ '已启用' if enabled else '已停用' }}</span>
+{%- endmacro %}
+
+{% macro copy(value, label='复制编号') -%}
+<button type="button" class="icon-btn small" data-copy="{{ value }}" aria-label="{{ label }}" title="{{ label }}">{{ icon('copy') }}</button>
+{%- endmacro %}
+
+{% macro post(url, label, confirm=false, style='btn small', glyph='', expected_round=none, project_revision=none) -%}
+<form method="post" action="{{ url }}"{% if confirm %} data-confirm{% endif %}>
+    {{ csrf() }}
+    {% if project_revision %}<input type="hidden" name="project_revision" value="{{ project_revision }}">{% endif %}
+    {% if expected_round %}<input type="hidden" name="expected_round" value="{{ expected_round }}">{% endif %}
+    <button type="submit" class="{{ style }}">{% if glyph %}{{ icon(glyph) }}{% endif %}{{ label }}</button>
+</form>
+{%- endmacro %}
+
+{% macro error_attr(key) -%}
+{% if errors and errors.get(key) %}aria-invalid="true" aria-describedby="{{ key }}-error"{% endif %}
+{%- endmacro %}
+
+{% macro error(key) -%}
+{% if errors and errors.get(key) %}<small class="field-error" id="{{ key }}-error">{{ errors[key] }}</small>{% endif %}
+{%- endmacro %}
+
+{% macro form_alert() -%}
+{% if errors %}<div class="notice error" role="alert">{{ icon('failed') }}<div>{{ errors.get('form', '请检查标出的字段，修改后重新保存。') }}</div></div>{% endif %}
+{%- endmacro %}
+
+{% macro field(key, label, value='', type='text', required=false, placeholder='', max=none, hint='', autocomplete='off') -%}
+<div class="field">
+    <label for="{{ key }}">{{ label }}{% if required %}<span aria-hidden="true"> *</span>{% endif %}</label>
+    <div class="input-box">
+        <input type="{{ type }}" id="{{ key }}" name="{{ key }}" autocomplete="{{ autocomplete }}"
+            {% if type!='password' %}value="{{ value or '' }}"{% endif %} placeholder="{{ placeholder }}"
+            {% if required %}required{% endif %} {% if max %}maxlength="{{ max }}"{% endif %} {{ error_attr(key) }}>
+        {% if type=='password' %}<button class="icon-btn" type="button" data-password="{{ key }}" aria-pressed="false" aria-label="显示{{ label }}" title="显示或隐藏">{{ icon('eye') }}</button>{% endif %}
+    </div>
+    {{ error(key) }}
+    {% if hint %}<small>{{ hint }}</small>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro project_select(selected, fixed=false, filter=false) -%}
+<div class="field">
+    <label for="project_id">{{ '项目' if filter else '所属项目' }}{% if not filter %}<span aria-hidden="true"> *</span>{% endif %}</label>
+    <select name="project_id" id="project_id" {% if fixed %}disabled{% elif not filter %}required{% endif %} {{ error_attr('project_id') }}>
+        <option value="">{{ '全部项目' if filter else '请选择项目' }}</option>
+        {% for p in projects %}
+        <option value="{{ p.id }}"{% if p.id|string == selected|string %} selected{% endif %}>{{ p.name }}{{ '（已停用）' if p.is_active is sameas false else '' }}</option>
+        {% endfor %}
+    </select>
+    {{ error('project_id') }}
+</div>
+{%- endmacro %}
+
+{% macro project_filter() -%}
+<form method="get" class="inline-filter">
+    {{ project_select(selected_project_id,filter=true) }}
+    <button class="btn small" type="submit">{{ icon('filter') }}筛选</button>
+    {% if selected_project_id %}<a href="{{ request.url.path }}" class="btn ghost small">清除</a>{% endif %}
+</form>
+{%- endmacro %}
+
+{% macro pagination(path) -%}
+{% if total_pages>1 or page>1 %}
+<nav class="pages" aria-label="分页">
+    <span>共 {{ total }} 条</span>
+    {% if page>1 %}<a class="icon-btn" href="{{ path }}{{ query_string(filters,page=page-1) }}" aria-label="上一页">{{ icon('prev') }}</a>{% endif %}
+    {% for n in page_numbers(page,total_pages) if n > 0 %}
+    {% if loop.previtem and n > loop.previtem+1 %}<span>…</span>{% endif %}
+    <a href="{{ path }}{{ query_string(filters,page=n) }}" {% if page==n %}aria-current="page"{% endif %}>{{ n }}</a>
+    {% endfor %}
+    {% if page<total_pages %}<a class="icon-btn" href="{{ path }}{{ query_string(filters,page=page+1) }}" aria-label="下一页">{{ icon('next') }}</a>{% endif %}
+</nav>
+{% endif %}
+{%- endmacro %}
+
+{% macro empty(title, message='', glyph='templates', href='', link='') -%}
+<div class="empty">
+    {{ icon(glyph) }}<strong>{{ title }}</strong>
+    {% if message %}<p>{{ message }}</p>{% endif %}
+    {% if href %}<a href="{{ href }}" class="btn">{{ link }}{{ icon('arrow') }}</a>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro preview_frame(id='preview') -%}
+<iframe id="{{ id }}" title="邮件 HTML 预览" sandbox="" referrerpolicy="no-referrer"
+    data-policy="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'"></iframe>
+{%- endmacro %}
+
+{% macro modal_header(title, id='dialog-title') -%}
+<div class="panel-head">
+    <h2 id="{{ id }}">{{ title }}</h2>
+    <button type="button" class="icon-btn" aria-label="关闭" data-close>{{ icon('close') }}</button>
+</div>
+{%- endmacro %}

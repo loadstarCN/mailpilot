@@ -1,22 +1,27 @@
+import secrets
 import time
 from collections import OrderedDict, deque
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db.session import get_db
 from ..services import admin_service
+from . import search
 from .deps import password_stamp, session_manager
+from .ui import templates
 
 router = APIRouter()
-templates = Jinja2Templates(directory="templates")
 
 
 # 单进程部署。限制失败来源总数，防止错误登录记录无界增长。
 _attempts: OrderedDict[str, deque[float]] = OrderedDict()
+
+
+def clear_attempts(peer: str) -> None:
+    _attempts.pop(peer, None)
 
 
 def _allow_login(peer: str) -> bool:
@@ -60,13 +65,17 @@ async def login_submit(request: Request, db: AsyncSession = Depends(get_db)):
         return templates.TemplateResponse(
             request,
             "auth/login.html",
-            {"error": "用户名或密码错误"},
+            {"error": "用户名或密码错误", "username": username[:50]},
         )
 
     response = RedirectResponse(url="/admin/dashboard", status_code=303)
-    _attempts.pop(peer, None)
+    clear_attempts(peer)
     token = session_manager.create_session(
-        {"admin_id": str(admin.id), "stamp": password_stamp(admin)}
+        {
+            "admin_id": str(admin.id),
+            "stamp": password_stamp(admin),
+            "sid": secrets.token_urlsafe(18),
+        }
     )
     response.set_cookie(
         session_manager.cookie_name,
@@ -82,6 +91,7 @@ async def login_submit(request: Request, db: AsyncSession = Depends(get_db)):
 
 @router.post("/logout")
 async def logout(request: Request):
+    search.forget(request)
     response = RedirectResponse(url="/admin/login", status_code=303)
     response.delete_cookie(session_manager.cookie_name, path="/admin")
     return response

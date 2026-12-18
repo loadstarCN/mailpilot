@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}请求未完成{% endblock %}
+{% block content %}
+<section class="signin panel">
+    <h1>{{ status }} · 请求未完成</h1>
+    <p>{{ message }}</p>
+    <div class="actions"><a class="btn primary" href="{{ back }}">返回{{ ui.icon('arrow') }}</a></div>
+</section>
+{% endblock %}

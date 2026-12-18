@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python: ["3.11", "3.12"]
+        python: ["3.11", "3.12", "3.13"]
     services:
       postgres:
         image: postgres:16
@@ -52,9 +52,23 @@ jobs:
           alembic check
           python -m app.maintenance check
           python -m pytest -q -W error
+          for script in static/js/*.js; do node --check "$script"; done
+      - name: Check indexed search and browser interactions
+        if: matrix.python == '3.12'
+        env:
+          PGPASSWORD: test-only
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U mailpilot -d mailpilot_test -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm'
+          python -m app.maintenance index-search
+          python -m pytest -q -W error tests/integration/test_search.py
+          alembic check
+          python -m pip install -c requirements.lock -e '.[dev,browser]'
+          python -m pip check
+          python -m playwright install --with-deps --only-shell chromium
+          python -m pytest -q -W error tests/integration/browser_admin.py
       - name: Check running application
         run: |
-          python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
+          python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           python scripts/smoke.py
@@ -89,16 +103,9 @@ jobs:
             fi
             git diff --quiet HEAD --
             git merge-base --is-ancestor HEAD "$RELEASE_SHA"
-            echo "Previous commit $(git rev-parse HEAD)"
-            git merge --ff-only "$RELEASE_SHA"
-            test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
-            venv/bin/python -m pip install -q -c requirements.lock -e .
-            venv/bin/python -m pip check
-            venv/bin/python -m app.maintenance check
-            systemctl stop mailpilot
-            venv/bin/alembic upgrade head
-            venv/bin/alembic check
-            systemctl start mailpilot
-            venv/bin/python scripts/smoke.py
-            systemctl is-active --quiet mailpilot
-            echo "Deployed $RELEASE_SHA"
+            test ! -L .releases
+            mkdir -p .releases
+            candidate=$(mktemp -d "$PWD/.releases/$RELEASE_SHA.XXXXXXXX")
+            git archive --format=tar --output="$candidate/release.tar" "$RELEASE_SHA"
+            tar -xf "$candidate/release.tar" -C "$candidate"
+            venv/bin/python "$candidate/scripts/deploy.py" "$RELEASE_SHA"

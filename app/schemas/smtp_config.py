@@ -77,6 +77,7 @@ class SmtpConfigCreate(SmtpConfigUpdate):
 
 class SmtpConfigResponse(BaseModel):
     id: uuid.UUID
+    revision: int
     project_id: uuid.UUID
     name: str | None
     host: str

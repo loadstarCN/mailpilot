@@ -22,7 +22,6 @@ class ProjectUpdate(BaseModel):
 class ProjectResponse(BaseModel):
     id: uuid.UUID
     name: str
-    api_key: str
     is_active: bool
     created_at: datetime
     updated_at: datetime | None

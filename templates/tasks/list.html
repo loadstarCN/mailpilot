@@ -1,204 +1,143 @@
 {% extends "base.html" %}
-{% set active_page = "tasks" %}
-{% block title %}任务列表 - Mailpilot{% endblock %}
-{% set status_labels = {'pending': '待发送', 'processing': '发送中', 'sent': '已发送', 'failed': '失败', 'retry': '重试中', 'cancelled': '已取消', 'partial': '部分拒收', 'uncertain': '待核实'} %}
+{% set path = '/admin/tasks' %}
+{% set query = query_string(filters) %}
+{% set exception_order = filters.status == 'exceptions' %}
+{% set callback_filter = filters.status if filters.status in ('callback_failed', 'callback_pending') else '' %}
+{% set expanded = filters.start or filters.end or recipient or subject %}
+{% block title %}任务管理{% endblock %}
 {% block content %}
-<div class="reveal" style="display:flex;align-items:center;justify-content:space-between">
-    <h2 class="page-title" style="margin-bottom:0">任务列表</h2>
-    <button onclick="location.reload()" class="icon-btn icon-btn-edit" title="刷新" style="display:inline-flex;align-items:center;gap:4px;font-size:0.8rem">
-        <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
-        </svg>
-        刷新
-    </button>
+<div class="page-head task-heading">
+    <div><h1>任务管理</h1><p>检索邮件、核对投递记录，处理失败与拒收。</p></div>
+    <a href="/admin/monitoring" class="btn">{{ ui.icon('monitoring') }}实时监控</a>
 </div>
-<div class="filter-bar reveal reveal-delay-1">
-    <form method="get" style="display:flex;align-items:center;gap:10px">
-        <select name="status" onchange="this.form.submit()">
-            <option value="">所有状态</option>
-            {% for s in ['pending', 'processing', 'sent', 'failed', 'retry', 'cancelled', 'partial', 'uncertain'] %}
-            <option value="{{ s }}" {{ 'selected' if selected_status == s }}>{{ status_labels[s] }}</option>
-            {% endfor %}
-        </select>
-        <select name="project_id" onchange="this.form.submit()">
-            <option value="">所有项目</option>
-            {% for p in projects %}
-            <option value="{{ p.id }}" {{ 'selected' if selected_project_id == p.id|string }}>{{ p.name }}</option>
-            {% endfor %}
-        </select>
-        <span class="filter-count">共 {{ total }} 条</span>
+<section class="panel">
+    <form method="post" action="/admin/tasks/search" class="panel-body stack search">
+        {{ ui.csrf() }}
+        <div class="filter-grid">
+            {{ ui.project_select(selected_project_id,filter=true) }}
+            <div class="field">
+                <label for="status">任务状态</label>
+                <select name="status" id="status" {{ ui.error_attr('status') }}>
+                    <option value="">全部状态</option>
+                    <option value="exceptions" {% if filters.status=='exceptions' %}selected{% endif %}>全部异常</option>
+                    <option value="callback_pending" {% if filters.status=='callback_pending' %}selected{% endif %}>回调待处理</option>
+                    <option value="callback_failed" {% if filters.status=='callback_failed' %}selected{% endif %}>回调最终失败</option>
+                    {% for code,label in status_labels.items() %}
+                        <option value="{{ code }}" {% if filters.status==code %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+                {{ ui.error('status') }}
+            </div>
+            {{ ui.field('task_id','任务编号',filters.task_id,placeholder='完整任务编号',max=64) }}
+            <div class="row">
+                <button type="submit" class="btn primary">{{ ui.icon('search') }}查询</button>
+                <a class="btn ghost" href="{{ path }}">重置</a>
+            </div>
+        </div>
+        <details {% if expanded %}open{% endif %}>
+            <summary>按收件人、主题和创建日期筛选</summary>
+            <div class="filter-grid extra">
+                {{ ui.field('recipient','收件人',recipient,placeholder='含抄送和密送',max=320) }}
+                {{ ui.field('subject','邮件主题',subject,placeholder='输入关键词',max=500) }}
+                {{ ui.field('start','开始日期',filters.start,type='date') }}
+                {{ ui.field('end','结束日期（含）',filters.end,type='date') }}
+            </div>
+            <small>收件人和主题筛选仅当前会话可用，有效期 15 分钟。指定日期范围可加快检索。</small>
+        </details>
     </form>
-</div>
-<div class="table-wrap reveal reveal-delay-2">
-    <table>
-        <thead>
-            <tr>
-                <th>项目</th>
-                <th>收件人</th>
-                <th>主题</th>
-                <th style="text-align:center">状态</th>
-                <th style="text-align:center">重试</th>
-                <th>创建时间</th>
-                <th style="text-align:center">操作</th>
-            </tr>
-        </thead>
+</section>
+<section class="panel">
+    <div class="panel-head wrap">
+        <h2>投递任务 <span class="count">{{ total }}</span></h2>
+        <small>{{ zone_name() }} · 按{{ '异常发生时间' if exception_order else '创建时间' }}倒序</small>
+    </div>
+    {% if tasks %}
+    <table class="records tasks">
+        <thead><tr><th>邮件 / 收件人</th><th>项目</th><th>状态</th><th>{{ '异常时间' if exception_order else '创建时间' }}</th><th class="operations">操作</th></tr></thead>
         <tbody>
-            {% for t in tasks %}
-            <tr>
-                <td style="font-size:0.75rem" class="text-muted">{{ project_map.get(t.project_id|string, '-') }}</td>
-                <td>{{ t.to_addrs[0] if t.to_addrs else '仅抄送或密送' }}{% if t.to_addrs|length > 1 %} +{{ t.to_addrs|length - 1 }}{% endif %}</td>
-                <td>{{ t.subject[:40] }}{{ '...' if t.subject|length > 40 }}</td>
-                <td style="text-align:center">
-                    <span class="badge badge-{{ t.status }}" {% if t.error %}title="{{ t.error or '' }}"{% endif %}>
-                        {{ status_labels.get(t.status, t.status) }}
-                    </span>
-                </td>
-                <td style="text-align:center" class="text-muted">{{ t.retry_count }}/{{ t.max_retries }}</td>
-                <td class="text-muted">{{ t.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
-                <td style="text-align:center">
-                    <div style="display:flex;align-items:center;justify-content:center;gap:2px">
-                        <button title="查看" class="icon-btn icon-btn-edit" onclick="previewTask('{{ t.id }}')">
-                            <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
-                            </svg>
-                        </button>
-                        {% if t.status == 'failed' %}
-                        <form method="post" action="/admin/tasks/{{ t.id }}/retry" style="display:inline">
-                            <input type="hidden" name="_csrf_token" value="{{ request.state.csrf_token }}">
-                            <button title="重试" class="icon-btn icon-btn-edit">
-                                <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
-                                </svg>
-                            </button>
-                        </form>
-                        {% elif t.status == 'partial' and t.smtp_config_id and t.temporary_refusals and not t.retry_task_id %}
-                        <form method="post" action="/admin/tasks/{{ t.id }}/retry-rejected" style="display:inline"
-                              onsubmit="return confirm('只补发给临时拒收的收件人，确认继续？')">
-                            <input type="hidden" name="_csrf_token" value="{{ request.state.csrf_token }}">
-                            <button class="btn btn-sm">补发临时拒收</button>
-                        </form>
-                        {% elif t.status in ('pending', 'retry') %}
-                        <form method="post" action="/admin/tasks/{{ t.id }}/cancel" style="display:inline">
-                            <input type="hidden" name="_csrf_token" value="{{ request.state.csrf_token }}">
-                            <button title="取消" class="icon-btn icon-btn-danger">
-                                <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
-                                </svg>
-                            </button>
-                        </form>
+        {% for task in tasks %}
+        {% set item = path ~ '/' ~ task.id %}
+        {% set project = project_map.get(task.project_id|string,'—') %}
+        {% set temporary = task.temporary_refusals|length %}
+        <tr>
+            <td class="primary-cell">
+                <strong class="clamp" title="{{ task.subject }}">{{ task.subject }}</strong>
+                <small class="clip">{{ (task.to_addrs|join('，')) or '未公开收件人' }}</small>
+            </td>
+            <td class="project-cell"><span class="clamp">{{ project }}</span></td>
+            <td class="state-cell">
+                {{ ui.status(task.status) }}
+                {% if task.retry_count %}<small>已失败 {{ task.retry_count }} 次</small>
+                {% elif task.status=='retry' and task.next_retry_at %}<small>等待额度</small>{% endif %}
+            </td>
+            <td class="time-cell">
+                {% set display_time = (task.result_at or task.sent_at or task.delivery_started_at or task.processing_at or task.created_at) if exception_order else task.created_at %}
+                <time datetime="{{ display_time.isoformat() }}">{{ display_time|localtime }}</time>
+                {% if task.status=='retry' and task.next_retry_at %}<small>重试 {{ task.next_retry_at|localtime('%m-%d %H:%M') }}</small>
+                {% elif task.status=='pending' and task.scheduled_at %}<small>计划 {{ task.scheduled_at|localtime('%m-%d %H:%M') }}</small>{% endif %}
+            </td>
+            <td class="operations">
+                <div class="row wrap">
+                    <button type="button" class="btn small detail-btn" data-task="{{ task.id }}" data-project="{{ project }}" {% if show_details %}data-open{% endif %}>详情</button>
+                    {% if task.status in ('pending','retry') %}
+                        {{ ui.post(item ~ '/cancel' ~ query,'取消',true,'btn ghost small danger',expected_round=task.delivery_round) }}
+                    {% elif task.retry_task_id %}
+                        <a href="{{ path }}?task_id={{ task.retry_task_id }}" class="btn ghost small">查看补发</a>
+                    {% elif task.status in ('failed','partial') %}
+                        {% if temporary and task.smtp_config_id %}
+                            {{ ui.post(item ~ '/retry-rejected' ~ query,'补发',true,'btn small',expected_round=task.delivery_round) }}
                         {% endif %}
-                    </div>
-                </td>
-            </tr>
-            {% endfor %}
-            {% if not tasks %}
-            <tr><td colspan="7" style="text-align:center;padding:40px 18px;color:var(--text-muted)">暂无任务</td></tr>
-            {% endif %}
+                        {% if task.status=='failed' %}
+                            {{ ui.post(item ~ '/retry' ~ query, '整封重试',true,'btn ghost small',expected_round=task.delivery_round) }}
+                        {% endif %}
+                    {% endif %}
+                </div>
+            </td>
+        </tr>
+        {% endfor %}
         </tbody>
     </table>
-</div>
-{% if total_pages > 1 %}
-<div class="pagination reveal">
-    {% for p in pages %}
-    {% if not loop.first and p > loop.previtem + 1 %}<span aria-hidden="true">…</span>{% endif %}
-    <a href="?page={{ p }}&amp;status={{ (selected_status or '')|urlencode }}&amp;project_id={{ selected_project_id or '' }}"
-       class="{{ 'active' if p == page }}">{{ p }}</a>
-    {% endfor %}
-</div>
-{% endif %}
+    {% elif errors %}
+        {{ ui.empty('请检查筛选条件','修正标出的输入后再查询。','filter') }}
+    {% elif page>1 %}
+        {{ ui.empty('此页暂无任务', '', 'tasks', path ~ query_string(filters,page=1),'返回第一页') }}
+    {% elif query %}
+        {{ ui.empty('没有匹配的任务','尝试缩小日期限制或减少筛选条件。','search',path,'清除筛选') }}
+    {% else %}
+        {{ ui.empty('暂无任务','项目收到发送请求后，投递记录会出现在这里。','tasks','/admin/api-docs','查看发送接口') }}
+    {% endif %}
+    {{ ui.pagination(path) }}
+</section>
 
-<!-- 任务预览弹窗 -->
-<div id="preview-modal" class="modal-overlay" style="display:none">
-    <div class="modal-content" style="max-width:56rem">
-        <div class="modal-header">
-            <div style="flex:1;min-width:0">
-                <h3 id="preview-subject" style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></h3>
-                <div id="preview-meta" style="font-size:0.75rem;color:var(--text-muted);margin-top:4px"></div>
+<dialog id="task-modal" aria-labelledby="dialog-title">
+    {{ ui.modal_header('任务详情') }}
+    <div class="panel-body stack">
+        <p class="hint" role="status" id="task-status"></p>
+        <div id="task-data" class="stack" hidden>
+            <div>
+                <div class="row wrap"><span id="task-state" class="badge"></span><strong id="task-project"></strong></div>
+                <h3 id="task-title"></h3>
             </div>
-            <button onclick="closePreview()" class="modal-close">&times;</button>
-        </div>
-        <div id="preview-warning" style="display:none;padding:8px 16px;background:rgba(255,193,7,0.15);color:#e6a700;font-size:0.8rem;border-bottom:1px solid var(--border-light)"></div>
-        <div class="modal-body" style="padding:0">
-            <iframe sandbox="" referrerpolicy="no-referrer" title="邮件内容预览" id="preview-frame" style="width:100%;border:0;min-height:400px;background:#fff;border-radius:0 0 12px 12px"></iframe>
-        </div>
-        <div id="preview-vars" style="display:none;border-top:1px solid var(--border-light);padding:12px 16px;max-height:200px;overflow:auto">
-            <details>
-                <summary style="cursor:pointer;font-size:0.8rem;color:var(--text-muted);user-select:none">原始模板变量 (template_vars)</summary>
-                <pre id="preview-vars-content" style="margin:8px 0 0;font-size:0.75rem;background:var(--bg-primary);padding:10px;border-radius:8px;overflow-x:auto"></pre>
+            <div class="notice warning" id="task-warning" hidden></div>
+            <dl class="facts" id="task-fields"></dl>
+            <section id="refusals"><h3>拒收地址</h3><dl class="facts"></dl></section>
+            <section><h3>投递时间线 <small>{{ zone_name() }}</small></h3>
+                <ol class="timeline" id="timeline"></ol>
+            </section>
+            <details id="attempts"><summary>失败与待核实记录（最近 20 条）</summary><ol class="timeline"></ol></details>
+            <section id="callbacks" data-state="{{ callback_filter }}">
+                <h3>{{ '最终失败的回调' if callback_filter == 'callback_failed' else '待处理的回调' if callback_filter else '回调记录' }}</h3>
+                <ol class="timeline"></ol>
+                <button class="btn small" id="more-callbacks" type="button" hidden>加载更早的回调</button>
+            </section>
+            <details open id="snapshot">
+                <summary>邮件内容</summary>
+                <p class="hint" id="snapshot-note"></p>
+                {{ ui.preview_frame() }}
+                <pre class="prose" id="task-plain"></pre>
             </details>
         </div>
     </div>
-</div>
-
-<script>
-function previewTask(id) {
-    fetch('/admin/tasks/' + id + '/preview')
-        .then(r => { if (!r.ok) throw new Error(r.statusText); return r.json(); })
-        .then(data => {
-            document.getElementById('preview-subject').textContent = data.subject || '(无主题)';
-
-            // 收件人信息
-            let meta = '收件人：' + (data.to_addrs || []).join(', ');
-            if (data.cc_addrs && data.cc_addrs.length) meta += ' | 抄送：' + data.cc_addrs.join(', ');
-            if (data.created_at) meta += ' | ' + data.created_at.replace('T', ' ').substring(0, 19);
-            document.getElementById('preview-meta').textContent = meta;
-
-            // 警告提示
-            const warningEl = document.getElementById('preview-warning');
-            const warnings = [data.warning, data.error].filter(Boolean);
-            for (const [recipient, reason] of Object.entries(data.rejected_recipients || {})) {
-                warnings.push(recipient + ' (' + reason.code + ') ' + reason.message);
-            }
-            if (data.retry_task_id) warnings.push('补发任务 ' + data.retry_task_id);
-            if (warnings.length) {
-                warningEl.textContent = warnings.join(' · ');
-                warningEl.style.display = '';
-            } else {
-                warningEl.style.display = 'none';
-            }
-
-            // 邮件内容
-            const frame = document.getElementById('preview-frame');
-            if (data.body_html) {
-                let html = data.body_html.replace(/<\?!DOCTYPE[^>]*>/i, '');
-                const style = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'"><style>body{margin:12px;font-family:sans-serif}img{max-width:100%}</style>`;
-                frame.srcdoc = style + html;
-            } else if (data.body_text) {
-                frame.srcdoc = '<pre style="margin:12px;font-family:sans-serif;white-space:pre-wrap">' +
-                    data.body_text.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</pre>';
-            } else {
-                frame.srcdoc = '<p style="margin:12px;color:#999">(无邮件内容)</p>';
-            }
-
-            // 模板变量
-            const varsEl = document.getElementById('preview-vars');
-            if (data.template_vars && Object.keys(data.template_vars).length > 0) {
-                document.getElementById('preview-vars-content').textContent =
-                    JSON.stringify(data.template_vars, null, 2);
-                varsEl.style.display = '';
-                // 模板被修改或删除时自动展开变量
-                if (data.type === 'modified' || data.type === 'deleted') {
-                    varsEl.querySelector('details').open = true;
-                } else {
-                    varsEl.querySelector('details').open = false;
-                }
-            } else {
-                varsEl.style.display = 'none';
-            }
-
-            document.getElementById('preview-modal').style.display = '';
-        })
-        .catch(() => alert('预览加载失败'));
-}
-
-function closePreview() {
-    document.getElementById('preview-modal').style.display = 'none';
-    document.getElementById('preview-frame').srcdoc = '';
-}
-
-document.getElementById('preview-modal').addEventListener('click', function(e) {
-    if (e.target === this) closePreview();
-});
-</script>
+</dialog>
 {% endblock %}
+{% block scripts %}<script defer src="/static/js/tasks.js"></script>{% endblock %}

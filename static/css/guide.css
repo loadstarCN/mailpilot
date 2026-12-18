@@ -1,0 +1,38 @@
+.guide-grid { display: grid; grid-template-columns: 210px minmax(0,1fr); align-items: start; gap: var(--gap); }
+.guide-toc { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; padding: 12px; }
+.guide-toc h2 { padding: 6px 10px 12px; }
+.guide-toc a { display: block; padding: 8px 10px; color: var(--sub); border-radius: 8px; }
+.guide-toc a:hover, .guide-toc a[aria-current] { color: var(--accent); background: var(--raised); text-decoration: none; }
+.guide { padding: clamp(18px, 3vw, 42px); line-height: 1.8; color: var(--sub); }
+.guide h2 { color: var(--text); font-size: 21px; }
+.guide h2:target { color: var(--accent); }
+.guide h3 { margin-top: 27px; font-size: 17px; color: var(--text); }
+.guide h4 { margin-top: 20px; font-size: 15px; }
+.guide p, .guide ul, .guide ol, .guide pre, .guide table { margin-block: 13px; }
+.guide hr { margin-block: 32px; }
+.guide li + li { margin-top: 7px; }
+.guide ul, .guide ol { padding-left: 21px; }
+.guide table { border: 1px solid var(--line); }
+.guide th, .guide td { padding: 10px 13px; }
+.guide pre { position: relative; padding: 16px; background: var(--input); border: 1px solid var(--line); border-radius: 10px; white-space: pre-wrap; tab-size: 2; }
+.guide pre button { display: flex; margin: 0 0 8px auto; }
+.guide pre code { display: block; color: var(--sub); }
+.guide :not(pre)>code { background: var(--raised); color: var(--accent); border-radius: 5px; padding: .1em .3em; }
+@media (max-width: 900px) {
+    .guide-grid { grid-template-columns: minmax(0,1fr); }
+    .guide-toc { position: static; display: grid; grid-template-columns: repeat(2, 1fr); max-height: none; }
+    .guide-toc h2 { grid-column: 1/-1; }
+    .guide-toc a { padding: 7px; font-size: 13px; }
+}
+@media (max-width: 640px) {
+    .guide { padding: 13px; }
+    .guide :is(p, li) { font-size: 14px; }
+    .guide th, .guide td { padding: 7px 5px; font-size: 12px; }
+    .guide pre { padding: 9px; }
+    .guide code { font-size: 12px; }
+    .guide table:has(th:nth-child(4)) :is(thead, tbody, tr, td) { display: block; }
+    .guide table:has(th:nth-child(4)) thead { display: none; }
+    .guide table:has(th:nth-child(4)) tr { padding: 7px; }
+    .guide table:has(th:nth-child(4)) td { padding-block: 3px; font-size: 13px; }
+    .guide table:has(th:nth-child(4)) td::before { content: attr(data-label); margin-right: 8px; color: var(--muted); }
+}

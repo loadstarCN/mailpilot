@@ -1,12 +1,19 @@
 {% extends "base.html" %}
-{% set active_page = "projects" %}
-{% block title %}发信密钥 - Mailpilot{% endblock %}
+{% block title %}发信密钥{% endblock %}
 {% block content %}
-<h2 class="page-title">发信密钥</h2>
-<section class="card">
-    <p>请立即保存 {{ project_name }} 的发信密钥。离开此页后无法再次查看。</p>
-    <p>此密钥允许发信、查询统计、查询和管理任务，不允许管理模板或 SMTP 配置。</p>
-    <input class="form-input" readonly aria-label="发信密钥" value="{{ key }}" onclick="this.select()">
-    <p><a class="btn btn-primary" href="/admin/projects">返回项目管理</a></p>
-</section>
+<div class="editor narrow">
+    <div class="page-head"><div><h1>发信密钥已生成</h1><p>{{ project_name }}</p></div></div>
+    <section class="panel">
+        <div class="panel-body stack">
+            <div class="notice warning">{{ ui.icon('key') }}此密钥只显示一次，请立即保存到安全的位置。重复提交不会再次显示密钥。</div>
+            <code class="secret" id="key-value">{{ key }}</code>
+            <p class="hint">发信密钥可以发送邮件、管理任务和查询统计，不能管理通道与模板。</p>
+        </div>
+        <div class="actions">
+            <button type="button" class="btn" id="copy-key">{{ ui.icon('copy') }}复制密钥</button>
+            <a href="/admin/projects" class="btn primary">已保存，返回项目</a>
+        </div>
+    </section>
+</div>
 {% endblock %}
+{% block scripts %}<script defer src="/static/js/projects.js"></script>{% endblock %}

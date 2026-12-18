@@ -5,8 +5,7 @@ import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
-from fastapi.templating import Jinja2Templates
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
@@ -17,9 +16,9 @@ from ..services import stats_service
 from ..worker.events import event_bus
 from ..worker.state import worker_state
 from .deps import _RedirectToLogin, get_current_admin
+from .ui import render
 
 router = APIRouter(prefix="/monitoring")
-templates = Jinja2Templates(directory="templates")
 
 
 @router.get("", response_class=HTMLResponse)
@@ -27,11 +26,7 @@ async def monitoring_page(
     request: Request,
     admin: Admin = Depends(get_current_admin),
 ):
-    return templates.TemplateResponse(
-        request,
-        "monitoring/index.html",
-        {"admin": admin},
-    )
+    return render(request, "monitoring/index.html", admin)
 
 
 @router.get("/sse")
@@ -47,6 +42,7 @@ async def monitoring_sse(
         recheck_at = time.monotonic() + 30
         queue = await event_bus.subscribe()
         try:
+            yield ": connected\n\n"
             while True:
                 if await request.is_disconnected():
                     break
@@ -90,7 +86,8 @@ async def trend_api(
     db: AsyncSession = Depends(get_db),
     admin: Admin = Depends(get_current_admin),
 ):
-    return await stats_service.get_trend(db, period, project_id)
+    trend, updated = await stats_service.trend_snapshot(db, period, project_id)
+    return JSONResponse(trend, headers={"X-Snapshot-At": updated.isoformat()})
 
 
 @router.get("/api/queue-depth")
@@ -98,15 +95,26 @@ async def queue_depth_api(
     db: AsyncSession = Depends(get_db),
     admin: Admin = Depends(get_current_admin),
 ):
-    return await stats_service.get_queue_depth(db)
+    queue, updated = await stats_service.queue_snapshot(db)
+    return JSONResponse(queue, headers={"X-Snapshot-At": updated.isoformat()})
 
 
 @router.get("/api/worker-status")
 async def worker_status_api(
     admin: Admin = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
 ):
+    health = worker_state.callbacks
     return {
+        "callbacks": {
+            "healthy": bool(health and health.healthy),
+            "errors": health.errors if health else 0,
+            "scan_age": health.age if health else None,
+            "oldest_due": await stats_service.oldest_callback_delay(db),
+        },
         "running": worker_state.running,
+        "poll_healthy": worker_state.poll_healthy,
+        "poll_age": worker_state.poll_age,
         "concurrency": settings.worker_concurrency,
         "active_tasks": worker_state.active_count,
         "uptime_seconds": round(worker_state.uptime_seconds, 1),

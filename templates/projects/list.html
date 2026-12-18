@@ -1,150 +1,81 @@
 {% extends "base.html" %}
-{% set active_page = "projects" %}
-{% block title %}项目管理 - Mailpilot{% endblock %}
+{% block title %}项目管理{% endblock %}
 {% block content %}
-<div class="page-header reveal">
-    <h2 class="page-title">项目管理</h2>
-    <a href="/admin/projects/create" class="btn btn-primary">
-        <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
-        新建项目
-    </a>
+<div class="page-head">
+    <div><h1>项目管理</h1><p>分别管理每个项目的发信权限、通道和任务。</p></div>
+    <a href="/admin/projects/create" class="btn primary">{{ ui.icon('add') }}创建项目</a>
 </div>
-<div class="table-wrap reveal reveal-delay-1">
-    <table>
-        <thead>
-            <tr>
-                <th>项目名称</th>
-                <th>管理密钥</th>
-                <th>发信密钥</th>
-                <th style="text-align:center">状态</th>
-                <th>创建时间</th>
-                <th style="text-align:center">操作</th>
-            </tr>
-        </thead>
+{% if conflict %}<div class="notice error" role="alert">{{ ui.icon('failed') }}{{ conflict }}</div>{% endif %}
+<section class="panel">
+    <div class="panel-head wrap"><h2>所有项目 <span class="count">{{ projects|length }}</span></h2><small>日常发送建议使用受限发信密钥</small></div>
+    {% if projects %}
+    <table class="records projects">
+        <thead><tr><th>项目 / 创建时间</th><th>管理密钥 / 发信密钥</th><th>投递队列</th><th>状态</th><th class="operations">操作</th></tr></thead>
         <tbody>
             {% for p in projects %}
+                {% set revision = (p.updated_at or p.created_at).isoformat() %}
+            {% set item = '/admin/projects/' ~ p.id %}
             <tr>
-                <td style="font-weight:600;color:var(--text-primary)">{{ p.name }}</td>
-                <td>
-                    <div style="display:flex;align-items:center;gap:6px">
-                        <code class="code-inline" id="key-{{ p.id }}">{{ p.api_key[:8] }}{{ '*' * (p.api_key | length - 16) }}{{ p.api_key[-8:] }}</code>
-                        <span style="display:none" id="key-full-{{ p.id }}">{{ p.api_key }}</span>
-                        <button type="button" title="显示/隐藏完整 Key"
-                                onclick="toggleKey('{{ p.id }}', '{{ p.api_key }}')"
-                                class="icon-btn">
-                            <svg id="eye-{{ p.id }}" width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
-                            </svg>
-                            <svg id="eye-off-{{ p.id }}" width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" style="display:none">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21"/>
-                            </svg>
-                        </button>
-                        <button type="button" title="复制 API Key"
-                                onclick="copyKey('{{ p.id }}', '{{ p.api_key }}')"
-                                class="icon-btn">
-                            <svg id="copy-{{ p.id }}" width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/>
-                            </svg>
-                            <svg id="check-{{ p.id }}" width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" style="display:none;color:var(--accent)">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/>
-                            </svg>
-                        </button>
+                <td class="primary-cell">
+                    <div class="row wrap"><strong>{{ p.name }}</strong>{{ ui.copy(p.id,'复制项目编号') }}</div>
+                    <small>{{ p.created_at|localtime }}</small>
+                    <a class="more-link {{ 'warning-text' if not p.has_default else '' }}" href="/admin/smtp-configs?project_id={{ p.id }}">{{ '查看通道' if p.has_default else '缺少默认通道' }} {{ ui.icon('next') }}</a>
+                </td>
+                <td data-label="密钥">
+                    <div>
+                        <div class="row wrap">
+                            <span class="mono" title="管理密钥摘要标识">{{ p.fingerprint }}</span>
+                            <button type="button" class="btn small" data-reveal="{{ item }}/reveal-key" data-project="{{ p.name }}">查看</button>
+                            {{ ui.post(item ~ '/regenerate-key','轮换',true,'btn ghost small danger',project_revision=revision) }}
+                        </div>
+                        <div class="row wrap">
+                            <small>{{ '发信密钥已启用' if p.has_sender else '未签发发信密钥' }}</small>
+                            <form method="post" action="{{ item }}/sender-key" {% if p.has_sender %}data-confirm{% endif %}>
+                                {{ ui.csrf() }}<input type="hidden" name="project_revision" value="{{ revision }}"><button type="submit" class="btn ghost small" name="action" value="{{ 'rotate' if p.has_sender else 'issue' }}">{{ '重置' if p.has_sender else '生成' }}</button>
+                            </form>
+                            {% if p.has_sender %}
+                            <form method="post" action="{{ item }}/sender-key" data-confirm>
+                                {{ ui.csrf() }}<input type="hidden" name="project_revision" value="{{ revision }}"><button class="btn ghost small danger" type="submit" name="action" value="revoke">撤销</button>
+                            </form>
+                            {% endif %}
+                        </div>
                     </div>
                 </td>
-                <td>
-                    <form method="post" action="/admin/projects/{{ p.id }}/sender-key"
-                          {% if p.sender_key_hash %}onsubmit="return confirm('继续将使当前发信密钥立即失效，确认操作？')"{% endif %}>
-                        <input type="hidden" name="_csrf_token" value="{{ request.state.csrf_token }}">
-                        <button class="btn btn-primary" name="action" value="issue">{{ '重置' if p.sender_key_hash else '生成' }}</button>
-                        {% if p.sender_key_hash %}
-                        <button class="btn btn-secondary" name="action" value="revoke">撤销</button>
-                        {% endif %}
-                    </form>
+                <td data-label="队列">
+                    <div>排队 {{ p.queued }}<small>投递中 {{ p.processing }}</small>
+                    {% if p.callbacks %}<a href="/admin/tasks?project_id={{ p.id }}&amp;status=callback_pending">待回调 {{ p.callbacks }}</a>{% endif %}
+                    {% if p.uncertain %}<a class="warning-text" href="/admin/tasks?project_id={{ p.id }}&amp;status=uncertain">待核实 {{ p.uncertain }}</a>{% endif %}</div>
                 </td>
-                <td style="text-align:center">
-                    {% if p.is_active %}
-                    <span class="badge badge-active">活跃</span>
-                    {% else %}
-                    <span class="badge badge-inactive">停用</span>
-                    {% endif %}
-                </td>
-                <td class="text-muted">{{ p.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
-                <td style="text-align:center">
-                    <div style="display:flex;align-items:center;justify-content:center;gap:2px">
-                        <a href="/admin/projects/{{ p.id }}/edit" title="编辑" class="icon-btn icon-btn-edit">
-                            <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
-                            </svg>
-                        </a>
-                        <form method="post" action="/admin/projects/{{ p.id }}/regenerate-key" style="display:inline"
-                              onsubmit="return confirm('确认重新生成 API Key？旧的 Key 将立即失效。')">
-                            <input type="hidden" name="_csrf_token" value="{{ request.state.csrf_token }}">
-                            <button title="重置 Key" class="icon-btn icon-btn-warning">
-                                <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
-                                </svg>
-                            </button>
-                        </form>
-                        <form method="post" action="/admin/projects/{{ p.id }}/delete" style="display:inline"
-                              onsubmit="return confirm('确认删除此项目？所有相关数据将被清除。')">
-                            <input type="hidden" name="_csrf_token" value="{{ request.state.csrf_token }}">
-                            <button title="删除" class="icon-btn icon-btn-danger">
-                                <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
-                                </svg>
-                            </button>
-                        </form>
+                <td class="state-cell">{{ ui.active(p.is_active) }}</td>
+                <td class="operations">
+                    <div class="row">
+                        <a class="btn small" href="/admin/tasks?project_id={{ p.id }}">任务</a>
+                        <a class="btn small" href="{{ item }}/edit">编辑</a>
+                        {{ ui.post(item ~ '/delete','删除',true,'btn ghost small danger',project_revision=revision) }}
                     </div>
                 </td>
             </tr>
             {% endfor %}
-            {% if not projects %}
-            <tr><td colspan="6" style="text-align:center;padding:40px 18px;color:var(--text-muted)">暂无项目</td></tr>
-            {% endif %}
         </tbody>
     </table>
-</div>
+    {% else %}{{ ui.empty('创建第一个项目','为不同业务分别配置密钥、发件通道和模板。','projects','/admin/projects/create','创建项目') }}{% endif %}
+</section>
+<dialog class="compact" id="key-modal" aria-labelledby="dialog-title">
+    {{ ui.modal_header('查看管理密钥') }}
+    <div class="panel-body stack">
+        <strong id="key-project"></strong>
+        <form class="stack" method="post" id="verify-key">
+            <input type="hidden" name="username" value="{{ admin.username }}" autocomplete="username">
+            {{ ui.field('password','当前管理员密码',type='password',required=true,autocomplete='current-password') }}
+            <p class="field-error" id="key-error" role="alert" hidden></p>
+            <button type="submit" class="btn primary">验证并查看</button>
+        </form>
+        <div class="stack" id="key-result" hidden>
+            <p class="hint">管理密钥可修改项目配置，请妥善保管。30 秒后自动关闭。</p>
+            <code class="secret" id="key-value"></code>
+            <button type="button" class="btn" id="copy-key">{{ ui.icon('copy') }}复制管理密钥</button>
+        </div>
+    </div>
+</dialog>
 {% endblock %}
-{% block scripts %}
-<script>
-function toggleKey(id, fullKey) {
-    const code = document.getElementById('key-' + id);
-    const eye = document.getElementById('eye-' + id);
-    const eyeOff = document.getElementById('eye-off-' + id);
-    const isHidden = code.textContent.includes('*');
-    code.textContent = isHidden ? fullKey : fullKey.slice(0, 8) + '*'.repeat(fullKey.length - 16) + fullKey.slice(-8);
-    eye.style.display = isHidden ? 'none' : '';
-    eyeOff.style.display = isHidden ? '' : 'none';
-}
-
-function fallbackCopy(text) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.cssText = 'position:fixed;left:-9999px';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-}
-
-function copyKey(id, fullKey) {
-    const done = () => {
-        const copy = document.getElementById('copy-' + id);
-        const check = document.getElementById('check-' + id);
-        copy.style.display = 'none';
-        check.style.display = '';
-        setTimeout(() => {
-            copy.style.display = '';
-            check.style.display = 'none';
-        }, 1500);
-    };
-    if (navigator.clipboard && window.isSecureContext) {
-        navigator.clipboard.writeText(fullKey).then(done);
-    } else {
-        fallbackCopy(fullKey);
-        done();
-    }
-}
-</script>
-{% endblock %}
+{% block scripts %}<script defer src="/static/js/projects.js"></script>{% endblock %}

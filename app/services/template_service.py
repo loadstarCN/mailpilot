@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..email_renderer.render import InvalidTemplate, render_message, validate_source
@@ -49,6 +49,31 @@ async def list_templates(
 
 async def get_template(db: AsyncSession, template_id: uuid.UUID) -> EmailTemplate | None:
     return await db.get(EmailTemplate, template_id)
+
+
+async def template_summaries(db: AsyncSession, project_id, page: int, page_size: int = 20):
+    """后台列表只需要摘要。对外 API 继续返回完整内容。"""
+    tpl = EmailTemplate
+    stmt = select(
+        tpl.id,
+        tpl.name,
+        tpl.project_id,
+        tpl.is_active,
+        tpl.updated_at,
+        func.left(tpl.subject, 90).label("subject"),
+        func.left(tpl.description, 100).label("description"),
+    )
+    count = select(func.count(tpl.id))
+    if project_id:
+        stmt = stmt.where(tpl.project_id == project_id)
+        count = count.where(tpl.project_id == project_id)
+    total = await db.scalar(count)
+    rows = await db.execute(
+        stmt.order_by(tpl.created_at.desc(), tpl.id.desc())
+        .limit(page_size)
+        .offset((page - 1) * page_size)
+    )
+    return rows.all(), total
 
 
 async def get_template_by_name(

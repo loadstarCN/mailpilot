@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}确认{{ label }}{% endblock %}
+{% block content %}
+<div class="editor narrow">
+    <div class="page-head"><h1>{{ self.title() }}</h1></div>
+    <form class="panel" method="post">
+        {{ ui.csrf() }}
+        <input type="hidden" name="_confirmation" value="{{ token }}">
+        {% for name, value in fields.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+        <div class="panel-body stack">
+            <p>{{ message }}</p>
+            <small>确认将在 5 分钟后失效。</small>
+        </div>
+        <div class="actions">
+            <a href="{{ back }}" class="btn" autofocus>{{ dismiss_label }}</a>
+            <button type="submit" class="btn danger-fill">确认{{ label }}</button>
+        </div>
+    </form>
+</div>
+{% endblock %}

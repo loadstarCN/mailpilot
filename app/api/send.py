@@ -1,12 +1,14 @@
+import re
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..email_renderer.render import validate_variables
 from ..models.project import Project
 from ..models.smtp_config import SmtpConfig
 from ..schemas.send import SendRequest, SendResponse, SendTemplateRequest
-from ..services import task_service, template_service
+from ..services import idempotency, task_service, template_service
 from .deps import get_current_project, get_db
 
 router = APIRouter(tags=["send"])
@@ -27,55 +29,44 @@ async def _resolve_smtp_config(
     return config.id
 
 
-@router.post("/send", response_model=SendResponse)
-async def send_email(
-    req: SendRequest,
-    db: AsyncSession = Depends(get_db),
-    project: Project = Depends(get_current_project),
-):
-    if not (req.body_html or "").strip() and not (req.body_text or "").strip():
-        raise HTTPException(status_code=400, detail="body_html 和 body_text 至少提供一个")
+def _idempotency_key(request: Request) -> str | None:
+    values = request.headers.getlist("Idempotency-Key")
+    if not values:
+        return None
+    if len(values) != 1 or not re.fullmatch(r"[!-~]{1,128}", values[0]):
+        raise HTTPException(
+            422, "Idempotency-Key 必须为 1 至 128 个可见 ASCII 字符，且只允许一个值"
+        )
+    return values[0]
 
+
+async def _enqueue(db, project, req, key):
+    task_id = None
+    if key is not None:
+        try:
+            task_id, current = await idempotency.reserve(db, project.id, key, req)
+        except idempotency.KeyConflict:
+            raise HTTPException(409, "此 Idempotency-Key 已用于不同的发送请求") from None
+        if current is not None:
+            return SendResponse(task_id=task_id, status=current)
+
+    # 重放已成功的请求不重新读取通道或模板，配置变更不影响原结果。
+    template_fields = {}
+    if isinstance(req, SendTemplateRequest):
+        tpl = await template_service.get_template_by_name(db, project.id, req.template)
+        if not tpl:
+            raise HTTPException(status_code=404, detail=f"模板 '{req.template}' 不存在")
+        subject, body_html, body_text = template_service.render_preview(
+            tpl.subject, tpl.body_html, tpl.body_text, req.variables
+        )
+        template_fields = {"template_id": req.template, "template_vars": req.variables}
+    else:
+        subject, body_html, body_text = req.subject, req.body_html, req.body_text
     smtp_config_id = await _resolve_smtp_config(db, project, req.smtp_config)
-
     task = await task_service.create_task(
         db,
         project.id,
-        to_addrs=[str(e) for e in req.to],
-        cc_addrs=[str(e) for e in req.cc] if req.cc else None,
-        bcc_addrs=[str(e) for e in req.bcc] if req.bcc else None,
-        reply_to=str(req.reply_to) if req.reply_to else None,
-        subject=req.subject,
-        body_html=req.body_html,
-        body_text=req.body_text,
-        priority=req.priority,
-        max_retries=req.max_retries,
-        smtp_config_id=smtp_config_id,
-        webhook_url=str(req.webhook_url) if req.webhook_url else None,
-        scheduled_at=req.scheduled_at,
-    )
-    return SendResponse(task_id=task.id, status=task.status)
-
-
-@router.post("/send/template", response_model=SendResponse)
-async def send_with_template(
-    req: SendTemplateRequest,
-    db: AsyncSession = Depends(get_db),
-    project: Project = Depends(get_current_project),
-):
-    # 入队时冻结正文。后续修改、同名重建和重试不改变收件人将收到的内容。
-    tpl = await template_service.get_template_by_name(db, project.id, req.template)
-    if not tpl:
-        raise HTTPException(status_code=404, detail=f"模板 '{req.template}' 不存在")
-
-    smtp_config_id = await _resolve_smtp_config(db, project, req.smtp_config)
-
-    subject, body_html, body_text = template_service.render_preview(
-        tpl.subject, tpl.body_html, tpl.body_text, req.variables
-    )
-    task = await task_service.create_task(
-        db,
-        project.id,
+        task_id=task_id,
         to_addrs=[str(e) for e in req.to],
         cc_addrs=[str(e) for e in req.cc] if req.cc else None,
         bcc_addrs=[str(e) for e in req.bcc] if req.bcc else None,
@@ -83,12 +74,34 @@ async def send_with_template(
         subject=subject,
         body_html=body_html,
         body_text=body_text,
-        template_id=req.template,
-        template_vars=req.variables,
         priority=req.priority,
         max_retries=req.max_retries,
         smtp_config_id=smtp_config_id,
         webhook_url=str(req.webhook_url) if req.webhook_url else None,
         scheduled_at=req.scheduled_at,
+        **template_fields,
     )
     return SendResponse(task_id=task.id, status=task.status)
+
+
+@router.post("/send", response_model=SendResponse)
+async def send_email(
+    req: SendRequest,
+    db: AsyncSession = Depends(get_db),
+    project: Project = Depends(get_current_project),
+    key: str | None = Depends(_idempotency_key),
+):
+    if not (req.body_html or "").strip() and not (req.body_text or "").strip():
+        raise HTTPException(status_code=400, detail="body_html 和 body_text 至少提供一个")
+    return await _enqueue(db, project, req, key)
+
+
+@router.post("/send/template", response_model=SendResponse)
+async def send_with_template(
+    req: SendTemplateRequest,
+    db: AsyncSession = Depends(get_db),
+    project: Project = Depends(get_current_project),
+    key: str | None = Depends(_idempotency_key),
+):
+    validate_variables(req.variables)
+    return await _enqueue(db, project, req, key)

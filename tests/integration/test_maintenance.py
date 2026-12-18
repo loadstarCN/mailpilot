@@ -1,13 +1,23 @@
 import secrets
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 from app.config import settings
-from app.core.security import CryptoService, hash_password
-from app.maintenance import check_credentials, reset_admin
-from app.models import Admin, SmtpConfig
+from app.core.security import CryptoService, hash_password, project_crypto
+from app.db.session import database_timezone
+from app.maintenance import check_credentials, check_project_keys, reset_admin
+from app.models import Admin, Project, SmtpConfig
 from app.services import admin_service
+
+
+async def test_preflight_requires_recognizable_database_timezone(database):
+    async with database.kw["bind"].begin() as conn:
+        await conn.execute(text("SET LOCAL TIME ZONE 'Asia/Shanghai'"))
+        assert (await database_timezone(conn)).key == "Asia/Shanghai"
+        await conn.execute(text("SET LOCAL TIME ZONE INTERVAL '+08:00' HOUR TO MINUTE"))
+        with pytest.raises(RuntimeError, match="IANA"):
+            await database_timezone(conn)
 
 
 async def test_atomic_rekey_and_read_only_check(database, configure):
@@ -61,3 +71,30 @@ async def test_admin_bootstrap_and_legacy_reset(database):
     async with database() as db:
         assert await admin_service.authenticate(db, "admin", "safe-temporary-password")
         await admin_service.ensure_default_admin(db, "admin", "")
+
+
+async def test_rekey_project_and_smtp_are_atomic(database, project, configure):
+    await configure()
+    engine = database.kw["bind"]
+    new_key = secrets.token_hex(32)
+    query = select(Project.api_key_encrypted, Project.api_key_hash)
+    async with engine.begin() as conn:
+        original = (await conn.execute(query)).one()
+        assert project.api_key not in original
+        assert await check_project_keys(conn, settings.secret_key) == 1
+        previous = await conn.scalar(select(SmtpConfig.password))
+    with pytest.raises(ValueError, match="摘要不匹配"):
+        async with engine.begin() as conn:
+            await check_credentials(conn, new_key, old_key=settings.secret_key)
+            await conn.execute(update(Project).values(api_key_hash="invalid"))
+            await check_project_keys(conn, new_key, old_key=settings.secret_key)
+    async with engine.begin() as conn:
+        assert previous == await conn.scalar(select(SmtpConfig.password))
+        assert original == (await conn.execute(query)).one()
+        assert await check_credentials(conn, new_key, old_key=settings.secret_key) == 1
+        assert await check_project_keys(conn, new_key, old_key=settings.secret_key) == 1
+    async with engine.begin() as conn:
+        assert await check_project_keys(conn, new_key) == 1
+        encrypted, digest = (await conn.execute(query)).one()
+        assert digest == project.api_key_hash and encrypted != project.api_key_encrypted
+        assert project_crypto(new_key).decrypt(encrypted) == project.api_key

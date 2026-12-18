@@ -1,38 +1,42 @@
+from datetime import timedelta
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
-from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..db import session
 from ..db.session import get_db
 from ..models.admin import Admin
 from ..services import stats_service
 from .deps import get_current_admin
+from .ui import render
 
 router = APIRouter()
-templates = Jinja2Templates(directory="templates")
+PERIOD_NAMES = {"today": "今日", "week": "本周", "month": "本月"}
 
 
 @router.get("/dashboard", response_class=HTMLResponse)
 async def dashboard(
     request: Request,
+    period: Literal["today", "week", "month"] = "today",
     db: AsyncSession = Depends(get_db),
     admin: Admin = Depends(get_current_admin),
 ):
-    overview = await stats_service.get_overview(db)
-    queue_depth = await stats_service.get_queue_depth(db)
-    smtp_health = await stats_service.get_smtp_health(db)
-    recent_failures = await stats_service.get_recent_failures(db, limit=10)
-    project_ranking = await stats_service.get_project_ranking(db)
-
-    return templates.TemplateResponse(
+    data = await stats_service.dashboard_snapshot(db, period)
+    today = data["updated"].astimezone(session.display_zone).date()
+    start = {
+        "today": today,
+        "week": today - timedelta(days=today.weekday()),
+        "month": today.replace(day=1),
+    }
+    return render(
         request,
         "dashboard/index.html",
-        {
-            "admin": admin,
-            "overview": overview,
-            "queue_depth": queue_depth,
-            "smtp_health": smtp_health,
-            "recent_failures": recent_failures,
-            "project_ranking": project_ranking,
-        },
+        admin,
+        **data,
+        period=period,
+        periods=PERIOD_NAMES,
+        start=start[period].isoformat(),
+        end=today.isoformat(),
     )

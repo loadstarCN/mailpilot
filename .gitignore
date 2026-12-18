@@ -23,6 +23,8 @@ MANIFEST
 # Virtual environments
 .venv/
 venv/
+/venv
+/.releases/
 ENV/
 env/
 

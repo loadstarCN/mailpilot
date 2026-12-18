@@ -1,58 +1,71 @@
 {% extends "base.html" %}
-{% set active_page = "templates" %}
-{% block title %}{{ '编辑模板' if tpl else '新建模板' }} - Mailpilot{% endblock %}
+{% set back = '/admin/templates' ~ query_string(filters) %}
+{% block title %}{{ '编辑' if template_id else '新增' }}邮件模板{% endblock %}
 {% block content %}
-<div style="max-width:48rem;width:100%">
-    <h2 class="page-title reveal">{{ '编辑模板' if tpl else '新建模板' }}</h2>
-    <form method="post" action="{{ '/admin/templates/' ~ tpl.id ~ '/edit' if tpl else '/admin/templates/create' }}"
-          class="form-card reveal reveal-delay-1" style="display:flex;flex-direction:column;gap:18px">
-        <input type="hidden" name="_csrf_token" value="{{ request.state.csrf_token }}">
-        <div>
-            <label class="form-label">所属项目</label>
-            <select name="project_id" required class="form-input" {{ 'disabled' if tpl }}>
-                {% for p in projects %}
-                <option value="{{ p.id }}" {{ 'selected' if tpl and tpl.project_id == p.id }}>{{ p.name }}</option>
-                {% endfor %}
-            </select>
-        </div>
-        <div class="grid-2-form">
-            <div>
-                <label class="form-label">模板名称</label>
-                <input type="text" name="name" value="{{ tpl.name if tpl else '' }}" required
-                       class="form-input" placeholder="如：welcome_email">
-            </div>
-            <div>
-                <label class="form-label">描述</label>
-                <input type="text" name="description" value="{{ tpl.description or '' if tpl else '' }}" class="form-input">
-            </div>
-        </div>
-        <div>
-            <label class="form-label">邮件主题（支持 Jinja2 变量）</label>
-            <input type="text" name="subject" value="{{ tpl.subject if tpl else '' }}" required
-                   class="form-input" placeholder="如：欢迎 {{ '{{' }} username {{ '}}' }}">
-        </div>
-        <div>
-            <label class="form-label">HTML 内容</label>
-            <textarea name="body_html" rows="10" required
-                      class="form-input" style="font-family:'JetBrains Mono',monospace;font-size:0.8rem">{{ tpl.body_html if tpl else '' }}</textarea>
-        </div>
-        <div>
-            <label class="form-label">纯文本内容（可选）</label>
-            <textarea name="body_text" rows="4"
-                      class="form-input" style="font-family:'JetBrains Mono',monospace;font-size:0.8rem">{{ tpl.body_text or '' if tpl else '' }}</textarea>
-        </div>
-        {% if tpl %}
-        <div>
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-                <input type="checkbox" name="is_active" class="form-checkbox" {{ 'checked' if tpl.is_active }}>
-                <span style="font-size:0.85rem;color:var(--text-secondary)">启用</span>
-            </label>
-        </div>
-        {% endif %}
-        <div style="display:flex;gap:10px">
-            <button type="submit" class="btn btn-primary">保存</button>
-            <a href="/admin/templates" class="btn btn-secondary">取消</a>
-        </div>
-    </form>
+<div class="page-head">
+    <div><a class="back" href="{{ back }}">{{ ui.icon('prev') }}邮件模板</a><h1>{{ self.title() }}</h1></div>
+    <a class="btn ghost" href="/admin/api-docs" target="_blank" rel="noopener">{{ ui.icon('api-docs') }}模板语法</a>
 </div>
+{% if not projects and not template_id %}
+    {{ ui.empty('请先创建项目','每个模板都归属于一个项目。','projects','/admin/projects/create','创建项目') }}
+{% else %}
+<form method="post" class="stack" id="template-editor">
+    {{ ui.csrf() }}{{ ui.form_alert() }}
+    <div class="split">
+        <section class="panel">
+            <div class="panel-head">
+                <h2>{{ ui.icon('edit') }}模板内容</h2>
+                {% if template_id %}<label class="check"><input type="checkbox" name="is_active" {% if values.is_active %}checked{% endif %}>启用模板</label>{% endif %}
+            </div>
+            <div class="panel-body stack">
+                <div class="form-grid">
+                    {{ ui.project_select(values.project_id,template_id) }}
+                    {{ ui.field('name','模板名称',values.name,required=true,placeholder='例如，order_created',max=100) }}
+                </div>
+                {{ ui.field('description','描述',values.description,placeholder='模板用途或适用场景') }}
+                {{ ui.field('subject','邮件主题',values.subject,required=true,placeholder='订单 {{ order_id }} 已创建',max=500) }}
+                <div class="field">
+                    <label for="body_html">HTML 正文 <span aria-hidden="true">*</span></label>
+                    <textarea rows="12" id="body_html" name="body_html" class="code" required spellcheck="false"
+                        placeholder="{{ '<p>您好，{{ name }}！</p>' }}" {{ ui.error_attr('body_html') }}>{{ values.body_html or '' }}</textarea>
+                    {{ ui.error('body_html') }}
+                    <small>支持受限 Jinja2 语法，HTML 变量会自动转义。</small>
+                </div>
+                <details {% if values.body_text or errors.body_text %}open{% endif %}>
+                    <summary>纯文本正文（可选）</summary>
+                    <label for="body_text" class="sr-only">纯文本正文</label>
+                    <textarea rows="5" id="body_text" name="body_text" {{ ui.error_attr('body_text') }}>{{ values.body_text or '' }}</textarea>
+                    {{ ui.error('body_text') }}
+                </details>
+            </div>
+        </section>
+        <section class="panel preview-panel">
+            <div class="panel-head">
+                <h2>{{ ui.icon('eye') }}草稿预览</h2>
+                <button type="button" class="btn small" id="render-draft">{{ ui.icon('retry') }}刷新预览</button>
+            </div>
+            <div class="panel-body stack">
+                <div class="field">
+                    <label for="example-vars">示例变量 · JSON</label>
+                    <textarea class="code" id="example-vars" name="example_vars" maxlength="65536" spellcheck="false" rows="4" placeholder='{"order_id": "A1024", "name": "小林"}'>{{ values.example_vars|default('{}') }}</textarea>
+                    <small>仅用于试渲染，不随模板保存。请使用模拟数据。</small>
+                </div>
+                <p id="draft-status" class="hint" role="status">填写主题和 HTML 正文后自动预览。</p>
+                <div class="preview-body" id="rendered-draft" hidden>
+                    <strong id="draft-subject"></strong>
+                    <div class="segmented" role="group" aria-label="正文格式">
+                        <button type="button" aria-pressed="true" data-view="html">HTML</button>
+                        <button type="button" aria-pressed="false" data-view="text">纯文本</button>
+                    </div>
+                    {{ ui.preview_frame() }}
+                    <pre class="prose" id="draft-plain" hidden></pre>
+                    <small>预览会阻止外部图片、脚本和表单。</small>
+                </div>
+            </div>
+        </section>
+    </div>
+    <div class="actions"><a class="btn" href="{{ back }}">取消</a><button class="btn primary" type="submit">{{ ui.icon('check') }}保存模板</button></div>
+</form>
+{% endif %}
 {% endblock %}
+{% block scripts %}<script src="/static/js/templates.js" defer></script>{% endblock %}

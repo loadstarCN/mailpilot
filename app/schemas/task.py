@@ -13,6 +13,7 @@ class TaskResponse(BaseModel):
     subject: str
     status: str
     priority: int
+    delivery_round: int = 1
     retry_count: int
     max_retries: int
     error: str | None

@@ -1,15 +1,15 @@
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.session import get_db
 from ..models.admin import Admin
 from ..services import admin_service
-from .deps import get_current_admin, get_flash, session_manager
+from . import search
+from .deps import get_current_admin, session_manager
+from .ui import render, templates
 
 router = APIRouter(prefix="/account")
-templates = Jinja2Templates(directory="templates")
 
 
 @router.get("/change-password", response_class=HTMLResponse)
@@ -17,15 +17,7 @@ async def change_password_page(
     request: Request,
     admin: Admin = Depends(get_current_admin),
 ):
-    flash = get_flash(request)
-    response = templates.TemplateResponse(
-        request,
-        "account/change_password.html",
-        {"admin": admin, "flash": flash},
-    )
-    if flash:
-        response.delete_cookie("mp_flash")
-    return response
+    return render(request, "account/change_password.html", admin)
 
 
 @router.post("/change-password")
@@ -61,6 +53,7 @@ async def change_password_submit(
             },
         )
 
+    search.forget(request)
     response = RedirectResponse(url="/admin/login", status_code=303)
     response.delete_cookie(session_manager.cookie_name, path="/admin")
     return response

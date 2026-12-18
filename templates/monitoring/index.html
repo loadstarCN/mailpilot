@@ -1,210 +1,86 @@
 {% extends "base.html" %}
-{% set active_page = "monitoring" %}
-{% block title %}监控 - Mailpilot{% endblock %}
-{% block head %}
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
-{% endblock %}
+{% block title %}实时监控{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/css/overview.css">{% endblock %}
 {% block content %}
-<h2 class="page-title reveal">实时监控</h2>
-
-<div class="grid-3">
-    <!-- Worker 状态 -->
-    <div class="card reveal reveal-delay-1">
-        <div class="card-header">Worker 状态</div>
-        <div id="worker-status" style="font-size:0.85rem;display:flex;flex-direction:column;gap:8px">
-            <div class="queue-row"><span>状态</span><span id="ws-running">-</span></div>
-            <div class="queue-row"><span>并发数</span><span id="ws-concurrency">-</span></div>
-            <div class="queue-row"><span>活跃任务</span><span id="ws-active">-</span></div>
-            <div class="queue-row"><span>运行时间</span><span id="ws-uptime">-</span></div>
+<div class="page-head">
+    <div><h1>实时监控</h1><p>队列与 Worker 每 10 秒刷新，投递趋势每分钟更新。时间使用 {{ zone_name() }}。</p></div>
+    <button class="btn" id="refresh" type="button">{{ ui.icon('retry') }}刷新数据</button>
+</div>
+<noscript><p class="notice warning">实时更新需要 JavaScript。可在<a href="/admin/dashboard">仪表盘</a>查看最近的队列与异常。</p></noscript>
+<div id="session-expired" class="notice warning" hidden>会话已失效。请<a href="/admin/login">重新登录</a>后查看最新数据。</div>
+<div class="monitor-grid">
+    <section class="panel" id="worker">
+        <div class="panel-head"><h2>{{ ui.icon('processing') }}Worker</h2><span class="badge" id="ws-running">读取中</span></div>
+        <div class="panel-body">
+            <div class="counters">
+                <div>执行中<strong id="ws-active">—</strong></div>
+                <div>并发上限<strong id="ws-concurrency">—</strong></div>
+                <div>运行时长<strong id="ws-uptime">—</strong></div>
+            </div>
+            <p class="hint" id="callback-state" role="status">正在读取回调调度状态…</p>
+            <p class="snapshot hint" role="status">正在读取状态…</p>
+        </div>
+    </section>
+    <section class="panel" id="queue">
+        <div class="panel-head"><h2>{{ ui.icon('tasks') }}当前队列</h2><small id="delay"></small></div>
+        <div class="panel-body">
+            <div class="counters" id="queue-depth">
+            {% for key in ['pending','processing','retry'] %}
+                <a href="/admin/tasks?status={{ key }}">{{ status_labels[key] }}<strong id="depth-{{ key }}">—</strong></a>
+            {% endfor %}
+            </div>
+            <p class="snapshot hint" role="status">正在读取队列…</p>
+        </div>
+    </section>
+</div>
+<section class="panel" id="trend">
+    <div class="panel-head wrap">
+        <h2>{{ ui.icon('chart') }}投递趋势</h2>
+        <div class="segmented" role="group" aria-label="趋势周期">
+            {% for key, title in [('day','24 小时'),('week','7 天'),('month','30 天')] %}
+            <button type="button" data-range="{{ key }}" aria-pressed="{{ 'true' if key=='day' else 'false' }}">{{ title }}</button>
+            {% endfor %}
         </div>
     </div>
-
-    <!-- 队列深度 -->
-    <div class="card reveal reveal-delay-2">
-        <div class="card-header">队列深度</div>
-        <div id="queue-depth" style="font-size:0.85rem;display:flex;flex-direction:column;gap:8px"></div>
-    </div>
-
-    <!-- 计数器 -->
-    <div class="card reveal reveal-delay-3">
-        <div class="card-header">实时计数</div>
-        <div style="font-size:0.85rem;display:flex;flex-direction:column;gap:8px">
-            <div class="queue-row"><span>成功</span><span id="rt-sent" class="text-success">0</span></div>
-            <div class="queue-row"><span>最终失败</span><span id="rt-failed" class="text-danger">0</span></div>
-            <div class="queue-row"><span>等待重试</span><span id="rt-retry">0</span></div>
-            <div class="queue-row"><span>部分拒收</span><span id="rt-partial">0</span></div>
-            <div class="queue-row"><span>结果待核实</span><span id="rt-uncertain">0</span></div>
+    <div class="panel-body">
+        <div class="row wrap between">
+            <div class="legend">
+                {% for key, name in [('total','新建'),('success','全部接收'),('exceptions','异常')] %}
+                    <span class="series-{{ key }}"><i class="dot"></i>{{ name }} <b id="sum-{{ key }}">—</b></span>
+                {% endfor %}
+            </div>
+            <small>按任务创建时间统计，异常含失败、部分拒收、待核实</small>
         </div>
-    </div>
-</div>
-
-<!-- 趋势图 -->
-<div class="card reveal reveal-delay-4" style="margin-bottom:24px">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
-        <div class="card-header" style="margin-bottom:0">按任务创建时间统计</div>
-        <div style="display:flex;gap:6px">
-            <button onclick="loadTrend('day')" class="trend-btn" id="btn-day">24小时</button>
-            <button onclick="loadTrend('week')" class="trend-btn" id="btn-week">7天</button>
-            <button onclick="loadTrend('month')" class="trend-btn" id="btn-month">30天</button>
+        <div id="plot" hidden></div>
+        <div class="row wrap between">
+            <p class="snapshot hint" role="status">正在读取趋势…</p>
+            <span class="hint" id="chart-hint"></span>
         </div>
+        <details id="trend-data" hidden>
+            <summary>查看趋势数据表</summary>
+            <table aria-label="趋势明细">
+                <thead><tr><th>时间</th><th>新建</th><th>全部接收</th><th>异常</th></tr></thead>
+                <tbody></tbody>
+            </table>
+        </details>
     </div>
-    <canvas id="trendChart" height="80"></canvas>
-</div>
-
-<!-- 实时动态流 -->
-<div class="card reveal reveal-delay-5">
-    <div class="card-header">实时发送动态</div>
-    <div id="activity-feed" style="max-height:400px;overflow-y:auto">
-        <p class="text-muted" style="font-size:0.85rem" id="feed-empty">等待事件...</p>
+</section>
+<section class="panel">
+    <div class="panel-head wrap">
+        <h2>{{ ui.icon('monitoring') }}实时投递动态</h2>
+        <span id="stream-state" role="status" class="badge">正在连接</span>
     </div>
-</div>
-
+    <div class="panel-body stack">
+        <div class="live-totals">
+            <span>本次连接</span>
+            {% for key in ('sent','retry','failed','partial','uncertain') %}
+            <div class="row">{{ ui.status(key) }}<b id="rt-{{ key }}" data-label="{{ status_labels[key] }}">0</b></div>
+            {% endfor %}
+        </div>
+        <small>显示本次连接收到的最近 50 条动态。重连后重新计数，完整记录请查看<a href="/admin/tasks">任务管理</a>。</small>
+        <div id="activity-feed"></div>
+        <p id="no-events" class="hint">等待新的投递事件…</p>
+    </div>
+</section>
 {% endblock %}
-
-{% block scripts %}
-<script>
-let trendChart = null;
-const realtime = {sent: 0, failed: 0, retry: 0, partial: 0, uncertain: 0};
-let currentPeriod = 'day';
-const statusLabels = {pending: '待发送', processing: '发送中', sent: '已发送', failed: '失败', retry: '重试中', cancelled: '已取消', partial: '部分拒收', uncertain: '待核实'};
-
-function getChartColors() {
-    const s = getComputedStyle(document.documentElement);
-    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-    return {
-        success: s.getPropertyValue('--color-success').trim() || '#4ade80',
-        danger: s.getPropertyValue('--color-danger').trim() || '#f87171',
-        muted: isLight ? '#94a3b8' : '#5a6785',
-        gridLine: isLight ? 'rgba(0,0,0,0.06)' : 'rgba(99,140,255,0.06)',
-        gridLineX: isLight ? 'rgba(0,0,0,0.03)' : 'rgba(99,140,255,0.04)',
-        tickColor: isLight ? '#64748b' : '#5a6785',
-        legendColor: isLight ? '#64748b' : '#8b97b8',
-        tooltipBg: isLight ? '#ffffff' : '#162040',
-        tooltipBorder: isLight ? 'rgba(0,0,0,0.1)' : 'rgba(99,140,255,0.15)',
-        tooltipTitle: isLight ? '#1a202c' : '#e8ecf4',
-        tooltipBody: isLight ? '#4a5568' : '#8b97b8',
-    };
-}
-
-async function loadTrend(period) {
-    const resp = await fetch(`/admin/monitoring/api/trend?period=${period}`);
-    const data = await resp.json();
-    const labels = data.map(d => {
-        const dt = new Date(d.time_bucket);
-        return period === 'day' ? dt.toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'})
-                                : dt.toLocaleDateString('zh-CN', {month: '2-digit', day: '2-digit'});
-    });
-
-    if (trendChart) trendChart.destroy();
-    const ctx = document.getElementById('trendChart').getContext('2d');
-    const c = getChartColors();
-    trendChart = new Chart(ctx, {
-        type: 'line',
-        data: {
-            labels: labels,
-            datasets: [
-                {label: '成功', data: data.map(d => d.success), borderColor: c.success, backgroundColor: c.success + '14', tension: 0.4, fill: true, pointRadius: 0, borderWidth: 2},
-                {label: '失败', data: data.map(d => d.failed), borderColor: c.danger, backgroundColor: c.danger + '0d', tension: 0.4, fill: true, pointRadius: 0, borderWidth: 2},
-                {label: '总数', data: data.map(d => d.total), borderColor: c.muted, borderDash: [5,5], tension: 0.4, fill: false, pointRadius: 0, borderWidth: 1.5},
-            ]
-        },
-        options: {
-            responsive: true,
-            interaction: { mode: 'index', intersect: false },
-            scales: {
-                y: { beginAtZero: true, grid: { color: c.gridLine }, ticks: { color: c.tickColor, font: { size: 11 } } },
-                x: { grid: { color: c.gridLineX }, ticks: { color: c.tickColor, font: { size: 11 }, maxRotation: 0 } }
-            },
-            plugins: {
-                legend: { position: 'bottom', labels: { color: c.legendColor, padding: 20, usePointStyle: true, boxWidth: 8, boxHeight: 8, font: { size: 12 } } },
-                tooltip: { backgroundColor: c.tooltipBg, borderColor: c.tooltipBorder, borderWidth: 1, titleColor: c.tooltipTitle, bodyColor: c.tooltipBody, padding: 12, cornerRadius: 8 }
-            }
-        }
-    });
-
-    currentPeriod = period;
-    document.querySelectorAll('.trend-btn').forEach(b => b.classList.remove('active'));
-    document.getElementById(`btn-${period}`).classList.add('active');
-}
-
-async function loadWorkerStatus() {
-    try {
-        const resp = await fetch('/admin/monitoring/api/worker-status');
-        const data = await resp.json();
-        const el = document.getElementById('ws-running');
-        el.textContent = data.running ? '运行中' : '已停止';
-        el.className = data.running ? 'text-success' : 'text-danger';
-        el.style.fontFamily = "'Outfit',sans-serif";
-        el.style.fontWeight = '600';
-        document.getElementById('ws-concurrency').textContent = data.concurrency;
-        document.getElementById('ws-active').textContent = data.active_tasks;
-        const hours = Math.floor(data.uptime_seconds / 3600);
-        const mins = Math.floor((data.uptime_seconds % 3600) / 60);
-        document.getElementById('ws-uptime').textContent = `${hours}h ${mins}m`;
-    } catch (e) {}
-}
-
-function label(text, className = '') {
-    const span = document.createElement('span');
-    span.className = className;
-    span.textContent = text;
-    return span;
-}
-
-async function loadQueueDepth() {
-    try {
-        const resp = await fetch('/admin/monitoring/api/queue-depth');
-        const data = await resp.json();
-        const el = document.getElementById('queue-depth');
-        el.textContent = '';
-        const entries = Object.entries(data);
-        if (entries.length === 0) {
-            el.append(label('空', 'text-muted'));
-        } else {
-            entries.forEach(([k, v]) => {
-                const row = document.createElement('div');
-                row.className = 'queue-row';
-                row.append(label(statusLabels[k] || k), label(v));
-                el.appendChild(row);
-            });
-        }
-    } catch (e) {}
-}
-
-// SSE
-const source = new EventSource('/admin/monitoring/sse');
-source.addEventListener('send_event', function(e) {
-    const event = JSON.parse(e.data);
-    document.getElementById('feed-empty')?.remove();
-    const feed = document.getElementById('activity-feed');
-    if (!Object.hasOwn(realtime, event.status)) return;
-    const time = new Date(event.timestamp).toLocaleTimeString('zh-CN');
-    const div = document.createElement('div');
-    div.className = 'feed-item';
-    const subject = label(event.subject.slice(0, 30), 'text-muted');
-    subject.style.marginLeft = 'auto';
-    div.append(
-        label(time, 'feed-time'),
-        label(statusLabels[event.status], 'badge badge-' + event.status),
-        label(event.project),
-        label('→ ' + event.to, 'text-muted'),
-        subject
-    );
-    feed.insertBefore(div, feed.firstChild);
-    if (feed.children.length > 50) feed.removeChild(feed.lastChild);
-    document.getElementById('rt-' + event.status).textContent = ++realtime[event.status];
-});
-
-// 主题切换时重绘图表
-window.addEventListener('theme-changed', function() {
-    loadTrend(currentPeriod);
-});
-
-// 初始化
-loadTrend('day');
-loadWorkerStatus();
-loadQueueDepth();
-setInterval(loadWorkerStatus, 10000);
-setInterval(loadQueueDepth, 10000);
-</script>
-{% endblock %}
+{% block scripts %}<script defer src="/static/js/monitor.js"></script>{% endblock %}

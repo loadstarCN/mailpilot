@@ -5,57 +5,31 @@ import socket
 import ssl
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
 
 from app.config import settings
 from app.core import outbound
 from app.services import smtp_service
 from app.worker.sender import send_email
 from tests.conftest import make_smtp_config
+from tests.tls_helpers import make_certificate
 
 HOST = "sink.example.invalid"
 
 
 @pytest.fixture
 def tls_server(monkeypatch, tmp_path):
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, HOST)])
-    now = datetime.now(timezone.utc)
-    cert = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(minutes=10))
-        .not_valid_after(now + timedelta(hours=1))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST)]), critical=False)
-        .sign(key, hashes.SHA256())
-    )
-    pem = tmp_path / "sink.pem"
-    pem.write_bytes(
-        cert.public_bytes(serialization.Encoding.PEM)
-        + key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-    )
+    pem, public_pem = make_certificate(tmp_path, HOST)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(pem)
     default_context = ssl.create_default_context
 
     def trust_test_certificate(*args, **kwargs):
         trusted = default_context(*args, **kwargs)
-        trusted.load_verify_locations(cadata=cert.public_bytes(serialization.Encoding.PEM).decode())
+        trusted.load_verify_locations(cadata=public_pem)
         return trusted
 
     monkeypatch.setattr(ssl, "create_default_context", trust_test_certificate)

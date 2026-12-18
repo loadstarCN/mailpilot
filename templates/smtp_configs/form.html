@@ -1,98 +1,84 @@
 {% extends "base.html" %}
-{% set active_page = "smtp_configs" %}
-{% block title %}{{ '编辑 SMTP' if config else '添加 SMTP' }} - Mailpilot{% endblock %}
+{% set back = '/admin/smtp-configs' ~ query_string(filters) %}
+{% block title %}{{ '编辑' if config_id else '新增' }} SMTP 通道{% endblock %}
 {% block content %}
-<div style="max-width:48rem;width:100%">
-    <h2 class="page-title reveal">{{ '编辑 SMTP 配置' if config else '添加 SMTP 配置' }}</h2>
-    <form method="post" action="{{ '/admin/smtp-configs/' ~ config.id ~ '/edit' if config else '/admin/smtp-configs/create' }}"
-          class="form-card reveal reveal-delay-1" style="display:flex;flex-direction:column;gap:18px">
-        <input type="hidden" name="_csrf_token" value="{{ request.state.csrf_token }}">
-        <div>
-            <label class="form-label">所属项目</label>
-            <select name="project_id" required class="form-input" {{ 'disabled' if config }}>
-                {% for p in projects %}
-                <option value="{{ p.id }}" {{ 'selected' if config and config.project_id == p.id }}>{{ p.name }}</option>
-                {% endfor %}
-            </select>
-        </div>
-        <div>
-            <label class="form-label">配置名称</label>
-            <input type="text" name="name" value="{{ config.name or '' if config else '' }}" placeholder="如：主发送、营销"
-                   class="form-input">
-        </div>
-        <div class="grid-2-form">
-            <div>
-                <label class="form-label">SMTP 服务器</label>
-                <input type="text" name="host" value="{{ config.host if config else '' }}" required class="form-input">
+<div class="editor">
+    <div class="page-head">
+        <div><a class="back" href="{{ back }}">{{ ui.icon('prev') }}SMTP 通道</a><h1>{{ self.title() }}</h1></div>
+    </div>
+    {% if not projects and not config_id %}
+        {{ ui.empty('请先创建项目','每个 SMTP 通道都归属于一个项目。','projects','/admin/projects/create','创建项目') }}
+    {% else %}
+    <form method="post" class="stack" id="smtp-editor">
+        {{ ui.csrf() }}{{ ui.form_alert() }}
+        {% if config_id %}<input type="hidden" name="revision" value="{{ values.revision }}">{% endif %}
+        <section class="panel">
+            <div class="panel-head"><h2>{{ ui.icon('smtp-configs') }}通道与连接</h2></div>
+            <div class="panel-body stack">
+                <div class="form-grid">
+                    {{ ui.project_select(values.project_id,config_id) }}
+                    {{ ui.field('name','通道名称',values.name,placeholder='例如，订单通知',max=100) }}
+                </div>
+                <fieldset>
+                    <legend>传输模式</legend>
+                    <div class="choices">
+                    {% for mode,title,description,selected in [
+                        ('tls','STARTTLS','连接后升级加密 · 587',values.use_tls),
+                        ('ssl','SSL / TLS','直接加密 · 465',values.use_ssl),
+                        ('plain','明文','仅限受信任端点',not values.use_tls and not values.use_ssl)
+                    ] %}
+                        <label><input type="radio" name="transport" value="{{ mode }}" {% if selected %}checked{% endif %} {{ ui.error_attr('transport') }}>
+                            <span>{{ title }}<small>{{ description }}</small></span>
+                        </label>
+                    {% endfor %}
+                    </div>
+                    {{ ui.error('transport') }}
+                    <small id="mode-hint" aria-live="polite"></small>
+                </fieldset>
+                <div class="form-grid address">
+                    {{ ui.field('host','SMTP 服务器',values.host,required=true,placeholder='smtp.example.com',max=255) }}
+                    <div class="field">
+                        <label for="port">端口 <span aria-hidden="true">*</span></label>
+                        <input type="number" id="port" name="port" min="1" max="65535" required value="{{ values.port }}" {{ ui.error_attr('port') }}>
+                        {{ ui.error('port') }}
+                    </div>
+                </div>
+                <div class="form-grid">
+                    {{ ui.field('username','登录用户名',values.username,required=true,placeholder='user@example.com',max=255) }}
+                    {{ ui.field('password','SMTP 密码',type='password',required=not config_id,autocomplete='new-password',
+                      placeholder='留空保持原密码' if config_id else '密码或授权码',
+                      hint='修改连接目标、用户名或传输模式时，请重新输入密码。' if config_id else '') }}
+                </div>
             </div>
-            <div>
-                <label class="form-label">端口</label>
-                <input type="number" name="port" min="1" max="65535" required value="{{ config.port if config else 587 }}" required class="form-input">
+        </section>
+        <section class="panel">
+            <div class="panel-head"><h2>{{ ui.icon('plane') }}发件人与额度</h2></div>
+            <div class="panel-body stack">
+                <div class="form-grid">
+                    {{ ui.field('from_email','发件地址',values.from_email,type='text',required=true,placeholder='noreply@example.com') }}
+                    {{ ui.field('from_name','发件人名称',values.from_name,placeholder='收件人看到的名称',max=100) }}
+                    <div class="field">
+                        <label for="max_per_hour">每小时上限 <span aria-hidden="true">*</span></label>
+                        <input type="number" id="max_per_hour" name="max_per_hour" min="1" max="2147483647" value="{{ values.max_per_hour }}" required {{ ui.error_attr('max_per_hour') }}>
+                        {{ ui.error('max_per_hour') }}<small>按最近 1 小时滚动计算，至少 1 封。</small>
+                    </div>
+                    <div class="field">
+                        <label for="max_per_day">每天上限</label>
+                        <input type="number" id="max_per_day" name="max_per_day" min="0" value="{{ values.max_per_day if values.max_per_day is defined and values.max_per_day is not none else '' }}" max="2147483647" placeholder="不限" {{ ui.error_attr('max_per_day') }}>
+                        {{ ui.error('max_per_day') }}<small>按最近 24 小时滚动计算，留空或填 0 表示不限。</small>
+                    </div>
+                </div>
+                <div class="row wrap">
+                    {% if config_id %}<label class="check"><input type="checkbox" id="is_active" name="is_active" {% if values.is_active %}checked{% endif %}>启用通道</label>{% endif %}
+                    <label class="check"><input type="checkbox" id="is_default" name="is_default" {% if values.is_default %}checked{% endif %} {{ ui.error_attr('is_default') }}>设为项目默认通道</label>
+                </div>
+                {{ ui.error('is_default') }}
+                <p class="hint" id="default-hint" aria-live="polite">未指定通道的任务使用项目默认通道。设为默认后会替换原有选择。</p>
             </div>
-        </div>
-        <div class="grid-2-form">
-            <div>
-                <label class="form-label">用户名</label>
-                <input type="text" name="username" value="{{ config.username if config else '' }}" required class="form-input">
-            </div>
-            <div>
-                <label class="form-label">密码{{ '（修改服务器、端口、用户名或加密方式时必填）' if config else '' }}</label>
-                <input type="password" name="password" {{ '' if config else 'required' }} class="form-input">
-            </div>
-        </div>
-        <div class="grid-2-form">
-            <div>
-                <label class="form-label">发件人邮箱</label>
-                <input type="email" name="from_email" value="{{ config.from_email if config else '' }}" required class="form-input">
-            </div>
-            <div>
-                <label class="form-label">发件人名称</label>
-                <input type="text" name="from_name" value="{{ config.from_name or '' if config else '' }}" class="form-input">
-            </div>
-        </div>
-        <div class="grid-2-form">
-            <div>
-                <label class="form-label">每小时发送上限</label>
-                <input type="number" name="max_per_hour" min="1" required value="{{ config.max_per_hour if config else 100 }}" class="form-input">
-            </div>
-            <div>
-                <label class="form-label" title="按滚动 24 小时计">每天发送上限（留空不限）</label>
-                <input type="number" name="max_per_day" min="0" value="{{ config.max_per_day or '' if config else '' }}" placeholder="不限" class="form-input">
-            </div>
-        </div>
-        <div style="display:flex;gap:20px;flex-wrap:wrap">
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer" title="STARTTLS，端口 587">
-                <input type="checkbox" name="use_tls" class="form-checkbox" {{ 'checked' if not config or config.use_tls }}>
-                <span style="font-size:0.85rem;color:var(--text-secondary)">STARTTLS（587）</span>
-            </label>
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer" title="隐式 SSL，端口 465">
-                <input type="checkbox" name="use_ssl" class="form-checkbox" {{ 'checked' if config and config.use_ssl }}>
-                <span style="font-size:0.85rem;color:var(--text-secondary)">SSL（465）</span>
-            </label>
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-                <input type="checkbox" name="is_default" class="form-checkbox" {{ 'checked' if config and config.is_default }}>
-                <span style="font-size:0.85rem;color:var(--text-secondary)">设为默认</span>
-            </label>
-            {% if config %}
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-                <input type="checkbox" name="is_active" class="form-checkbox" {{ 'checked' if config.is_active }}>
-                <span style="font-size:0.85rem;color:var(--text-secondary)">启用</span>
-            </label>
-            {% endif %}
-        </div>
-        <div style="display:flex;gap:10px">
-            <button type="submit" class="btn btn-primary">保存</button>
-            <a href="/admin/smtp-configs" class="btn btn-secondary">取消</a>
-        </div>
+        </section>
+        <div class="actions"><a class="btn" href="{{ back }}">取消</a>{% if errors.form %}<a href="{{ request.url.path }}{{ query_string(filters) }}" class="btn primary">重新加载</a>{% else %}<button class="btn primary">{{ ui.icon('check') }}保存通道</button>{% endif %}</div>
     </form>
+    {% endif %}
 </div>
 {% endblock %}
-
-{% block scripts %}
-<script>
-const tls = document.querySelector('[name="use_tls"]');
-const ssl = document.querySelector('[name="use_ssl"]');
-tls.onchange = () => { if (tls.checked) ssl.checked = false; };
-ssl.onchange = () => { if (ssl.checked) tls.checked = false; };
-</script>
-{% endblock %}
+{% block scripts %}<script src="/static/js/smtp.js" defer></script>{% endblock %}

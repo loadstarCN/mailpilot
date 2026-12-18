@@ -1,7 +1,6 @@
 import re
 from datetime import datetime, timedelta, timezone
 
-import aiosmtplib
 import httpx
 import pytest
 
@@ -10,6 +9,7 @@ from app.main import app
 from app.models import EmailTask, Project
 from app.services import admin_service, project_service, stats_service
 from app.worker import loop as worker
+from tests.integration.conftest import confirmed
 
 TEMPLATE = {
     "name": "order",
@@ -29,7 +29,9 @@ SMTP = {
 }
 
 
-async def test_template_snapshot_validation_and_reactivation(client, configure, claim):
+async def test_template_snapshot_validation_and_reactivation(
+    smtp_mock, client, configure, claim, database
+):
     await configure()
     path = "/api/v1/templates"
     assert (await client.post(path, json=TEMPLATE)).status_code == 201
@@ -42,7 +44,10 @@ async def test_template_snapshot_validation_and_reactivation(client, configure, 
         json={"to": ["demo@example.com"], "template": "order", "variables": {"ref": "A&B"}},
     )
     assert result.status_code == 200
-    job = await claim()
+    claimed = await claim()
+    async with database() as db:
+        job = await db.get(EmailTask, claimed.id)
+        assert job.claim_id == claimed.claim_id
     assert job.subject == "Order A&B"
     assert job.body_text == "Ref A&B" and job.body_html == "<p>A&amp;B</p>"
     cleared = await client.put(path + "/order", json={"body_text": None, "description": None})
@@ -50,7 +55,7 @@ async def test_template_snapshot_validation_and_reactivation(client, configure, 
     await client.delete(path + "/order")
     await client.post(path, json={**TEMPLATE, "subject": "Replacement"})
     await worker.process_task(job.id)
-    msg = aiosmtplib.send.await_args.args[0]
+    msg = smtp_mock.await_args.args[0]
     assert msg["Subject"] == "Order A&B"
     assert "A&amp;B" in msg.get_body(("html",)).get_content()
 
@@ -125,7 +130,7 @@ async def test_restricted_sender_issue_use_revoke(admin_client, project, databas
     )
     assert queued.status_code == 200
     assert (await admin_client.get("/api/v1/tasks", headers=headers)).status_code == 200
-    assert (await admin_client.post(url, data={**data, "action": "revoke"})).status_code == 303
+    assert (await confirmed(admin_client, url, {**data, "action": "revoke"})).status_code == 303
     assert (await admin_client.get("/api/v1/tasks", headers=headers)).status_code == 401
 
 

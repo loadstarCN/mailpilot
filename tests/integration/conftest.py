@@ -1,10 +1,10 @@
 """需显式指定专用 PostgreSQL 测试库。每个用例使用独立、随机命名的 schema。"""
 
 import os
+import re
 import uuid
 from unittest.mock import AsyncMock
 
-import aiosmtplib
 import httpx
 import pytest
 import pytest_asyncio
@@ -18,11 +18,34 @@ from app.main import app
 from app.models import Base
 from app.services import project_service, smtp_service, task_service
 from app.worker import loop as worker
+from app.worker import smtp_transport
 from app.worker.state import worker_state
 
 
+async def confirmed(client, url, data):
+    """先走无脚本确认页，再提交服务端签发的凭证。"""
+    first = await client.post(url, data=data)
+    assert first.status_code == 200
+    ticket = re.search(r'name="_confirmation" value="([^"]+)"', first.text)
+    assert ticket, "缺少二次确认"
+    return await client.post(url, data=data | {"_confirmation": ticket[1]})
+
+
+@pytest.fixture
+def smtp_mock(monkeypatch):
+    mocked = AsyncMock(return_value=({}, "accepted"))
+
+    async def deliver(*args, **kwargs):
+        # 保留真实的投递边界，只有网络传输模拟为已接受。
+        await kwargs["before_data"]()
+        return await mocked(*args, **kwargs)
+
+    monkeypatch.setattr(smtp_transport, "send", deliver)
+    return mocked
+
+
 @pytest_asyncio.fixture(autouse=True)
-async def database(monkeypatch):
+async def database(monkeypatch, smtp_mock):
     url = os.getenv("MAILPILOT_TEST_DATABASE_URL")
     if not url:
         pytest.skip("未指定 MAILPILOT_TEST_DATABASE_URL，跳过 PostgreSQL 集成测试")
@@ -35,11 +58,12 @@ async def database(monkeypatch):
     monkeypatch.setattr(session, "async_session_maker", maker)
     monkeypatch.setattr(session, "engine", engine)
     monkeypatch.setattr(settings, "smtp_trusted_endpoints", "smtp.invalid:465")
-    monkeypatch.setattr(aiosmtplib, "send", AsyncMock(return_value=({}, "accepted")))
+
     monkeypatch.setattr(worker, "post_webhook", AsyncMock(return_value=204))
     monkeypatch.setattr(worker_state, "running", False)
     monkeypatch.setattr(worker_state, "active_count", 0)
     monkeypatch.setattr(worker_state, "last_poll", None)
+    monkeypatch.setattr(worker_state, "callbacks", None)
     try:
         async with engine.begin() as conn:
             await conn.execute(text(f'CREATE SCHEMA "{schema}"'))

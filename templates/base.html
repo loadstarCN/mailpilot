@@ -1,186 +1,77 @@
+{% import 'macros.html' as ui with context %}
+{% set current = request.url.path.split('/')[2] %}
+{% set groups = [
+    ('投递中心', [('dashboard','仪表盘'),('tasks','任务管理'),('monitoring','实时监控')]),
+    ('资源管理', [('projects','项目管理'),('smtp-configs','SMTP 通道'),('templates','邮件模板')]),
+    ('开发者', [('api-docs','API 文档')])
+] %}
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-zone="{{ zone_name() }}">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}Mailpilot{% endblock %}</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Outfit:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="csrf-token" content="{{ request.state.csrf_token }}">
+    <title>{% block title %}控制台{% endblock %} · Olive Mailpilot</title>
+    <script nonce="{{ request.state.csp_nonce }}">try { if (localStorage.getItem('mailpilot-theme') === 'light') document.documentElement.dataset.theme = 'light' } catch {}</script>
     <link rel="stylesheet" href="/static/css/app.css">
+    <link rel="icon" href="/static/plane.svg" type="image/svg+xml">
+    <script defer src="/static/js/app.js"></script>
     {% block head %}{% endblock %}
 </head>
-<body class="bg-grid">
-<script>
-(function(){var t=localStorage.getItem('mailpilot-theme');if(t==='light')document.documentElement.setAttribute('data-theme','light');})();
-</script>
-{% if admin is defined and admin %}
-<div>
-    <!-- Mobile Header -->
-    <div class="mobile-header" id="mobile-header">
-        <button class="mobile-toggle" id="mobile-toggle" aria-label="菜单">
-            <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/>
-            </svg>
-        </button>
-        <div class="mobile-brand">
-            <span class="brand-olive">Olive</span> <span class="brand-name">Mailpilot</span>
+<body{% if not admin %} class="auth"{% endif %}>
+{% if admin %}
+<a class="skip" href="#main">跳到页面内容</a>
+<aside class="sidebar" id="sidebar" aria-label="控制台菜单">
+    <div class="row between">{{ ui.brand() }}<button class="icon-btn mobile" type="button" data-close-nav aria-label="关闭菜单">{{ ui.icon('close') }}</button></div>
+    <nav aria-label="主导航">
+    {% for title, items in groups %}
+        <div class="nav-group">
+            <p>{{ title }}</p>
+            {% for path,label in items %}
+            <a href="/admin/{{ path }}" {% if current==path %}aria-current="page"{% endif %}>{{ ui.icon(path) }}{{ label }}</a>
+            {% endfor %}
         </div>
-        <button type="button" class="user-action mobile-theme-toggle theme-toggle" id="mobile-theme-toggle" title="切换主题">
-            <svg class="icon-sun" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                <circle cx="12" cy="12" r="5"/><path stroke-linecap="round" d="M12 1v2m0 18v2M4.22 4.22l1.42 1.42m12.72 12.72l1.42 1.42M1 12h2m18 0h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
-            </svg>
-            <svg class="icon-moon" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/>
-            </svg>
-        </button>
+    {% endfor %}
+    </nav>
+    <div class="account">
+        <div class="row"><span class="avatar">{{ admin.username[0]|upper }}</span><div class="shrink"><b class="clip">{{ admin.username }}</b><small>管理员</small></div></div>
+        <div class="row between">
+            <a class="btn ghost small" href="/admin/account/change-password">{{ ui.icon('key') }}修改密码</a>
+            {{ ui.post('/admin/logout','退出','','btn ghost small','logout') }}
+        </div>
     </div>
-    <div class="sidebar-overlay" id="sidebar-overlay"></div>
-
-    <!-- Sidebar -->
-    <aside class="sidebar" id="sidebar">
-        <div class="sidebar-logo">
-            <h1><span class="brand-olive">Olive</span> <span class="brand-name">Mailpilot</span></h1>
-            <div class="brand-sub">Mail Delivery Platform</div>
-        </div>
-        <nav class="nav-section">
-            <a href="/admin/dashboard" class="nav-item {% if active_page == 'dashboard' %}active{% endif %}">
-                <svg class="nav-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 5a1 1 0 011-1h4a1 1 0 011 1v5a1 1 0 01-1 1H5a1 1 0 01-1-1V5zm10 0a1 1 0 011-1h4a1 1 0 011 1v2a1 1 0 01-1 1h-4a1 1 0 01-1-1V5zM4 15a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1v-4zm10-2a1 1 0 011-1h4a1 1 0 011 1v6a1 1 0 01-1 1h-4a1 1 0 01-1-1v-6z"/>
-                </svg>
-                仪表盘
-            </a>
-            <a href="/admin/projects" class="nav-item {% if active_page == 'projects' %}active{% endif %}">
-                <svg class="nav-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
-                </svg>
-                项目管理
-            </a>
-            <a href="/admin/smtp-configs" class="nav-item {% if active_page == 'smtp_configs' %}active{% endif %}">
-                <svg class="nav-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01"/>
-                </svg>
-                SMTP 配置
-            </a>
-            <a href="/admin/templates" class="nav-item {% if active_page == 'templates' %}active{% endif %}">
-                <svg class="nav-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 5a1 1 0 011-1h14a1 1 0 011 1v2a1 1 0 01-1 1H5a1 1 0 01-1-1V5zm0 8a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H5a1 1 0 01-1-1v-6zm10 0a1 1 0 011-1h4a1 1 0 011 1v6a1 1 0 01-1 1h-4a1 1 0 01-1-1v-6z"/>
-                </svg>
-                邮件模板
-            </a>
-            <a href="/admin/tasks" class="nav-item {% if active_page == 'tasks' %}active{% endif %}">
-                <svg class="nav-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/>
-                </svg>
-                任务列表
-            </a>
-            <a href="/admin/monitoring" class="nav-item {% if active_page == 'monitoring' %}active{% endif %}">
-                <svg class="nav-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/>
-                </svg>
-                监控
-            </a>
-            <a href="/admin/api-docs" class="nav-item {% if active_page == 'api_docs' %}active{% endif %}">
-                <svg class="nav-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/>
-                </svg>
-                API 文档
-            </a>
-        </nav>
-        <div class="sidebar-footer">
-            <div class="sidebar-user">
-                <div class="user-avatar">{{ admin.username[0]|upper }}</div>
-                <div class="user-name">{{ admin.username }}</div>
-                <button type="button" class="user-action theme-toggle" id="theme-toggle" title="切换主题">
-                    <svg class="icon-sun" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                        <circle cx="12" cy="12" r="5"/><path stroke-linecap="round" d="M12 1v2m0 18v2M4.22 4.22l1.42 1.42m12.72 12.72l1.42 1.42M1 12h2m18 0h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
-                    </svg>
-                    <svg class="icon-moon" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/>
-                    </svg>
-                </button>
-                <a href="/admin/account/change-password" title="修改密码" class="user-action">
-                    <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
-                    </svg>
-                </a>
-                <form method="post" action="/admin/logout" style="display:flex">
-                    <input type="hidden" name="_csrf_token" value="{{ request.state.csrf_token }}">
-                    <button type="submit" title="退出登录" class="user-action">
-                        <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
-                        </svg>
-                    </button>
-                </form>
-            </div>
-        </div>
-    </aside>
-
-    <!-- Main Content -->
-    <main class="main-content">
-        {% if flash %}
-        <div class="flash {% if flash.0 == 'error' %}flash-error{% else %}flash-success{% endif %}" id="flash-msg">
-            {% if flash.0 == 'error' %}
-            <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6M9 9l6 6"/></svg>
-            {% else %}
-            <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-            {% endif %}
-            {{ flash.1 }}
-        </div>
-        <script>setTimeout(() => document.getElementById('flash-msg')?.remove(), 3000)</script>
-        {% endif %}
-{% endif %}
-
-{% block content %}{% endblock %}
-
-{% if admin is defined and admin %}
-        <footer class="app-footer">
-            &copy; Olive Software. All rights reserved. &middot; <a href="mailto:support@olive-app.com">support@olive-app.com</a>
-        </footer>
-    </main>
-</div>
+</aside>
+<div id="scrim" hidden></div>
+<div class="workspace">
+    <header class="topbar">
+        <button type="button" class="icon-btn mobile" aria-label="展开菜单" aria-controls="sidebar" aria-expanded="false" id="open-nav">{{ ui.icon('menu') }}</button>
+        <div class="mobile">{{ ui.brand() }}</div>
+        <div class="crumb"><a href="/admin/dashboard">控制台</a>{{ ui.icon('next') }}<span>{{ self.title() }}</span></div>
+        <div class="row push"><span class="zone">{{ ui.icon('pending') }}{{ zone_name() }}</span>
 {% else %}
-<footer class="app-footer">
-    &copy; Olive Software. All rights reserved. &middot; <a href="mailto:support@olive-app.com">support@olive-app.com</a>
-</footer>
+<div class="workspace">
+    <header class="topbar">{{ ui.brand() }}<div class="row push">
 {% endif %}
+            <button type="button" class="icon-btn" id="theme-toggle" aria-label="切换主题" title="切换主题">{{ ui.icon('sun') }}{{ ui.icon('moon') }}</button>
+        </div>
+    </header>
+    <main id="main" tabindex="-1">
+        {% if flash %}
+        <div class="notice {{ 'error' if flash[0]=='error' else 'success' }}" role="status">
+            {{ ui.icon('failed' if flash[0]=='error' else 'sent') }}<span>{{ flash[1] }}</span>
+            <button type="button" class="icon-btn small push" aria-label="关闭消息" data-dismiss>{{ ui.icon('close') }}</button>
+        </div>
+        {% endif %}
+        {% block content %}{% endblock %}
+    </main>
+    <footer><span>© Olive Software</span><a href="mailto:support@olive-app.com">support@olive-app.com</a></footer>
+</div>
+<dialog id="confirmation" class="compact" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    {{ ui.modal_header('确认操作', 'confirm-title') }}
+    <div class="panel-body"><p id="confirm-message"></p></div>
+    <div class="actions"><button type="button" class="btn" autofocus data-close>取消</button><button type="button" class="btn danger-fill" data-confirmed>确认</button></div>
+</dialog>
+<div class="toast" role="status" aria-live="polite" hidden></div>
 {% block scripts %}{% endblock %}
-<script>
-(function() {
-    /* Mobile sidebar toggle */
-    const toggle = document.getElementById('mobile-toggle');
-    const header = document.getElementById('mobile-header');
-    const sidebar = document.getElementById('sidebar');
-    const overlay = document.getElementById('sidebar-overlay');
-    if (toggle && sidebar) {
-        function open() { sidebar.classList.add('open'); overlay.classList.add('active'); if (header) header.style.display = 'none'; }
-        function close() { sidebar.classList.remove('open'); overlay.classList.remove('active'); if (header) header.style.display = ''; }
-        toggle.addEventListener('click', function() { sidebar.classList.contains('open') ? close() : open(); });
-        overlay.addEventListener('click', close);
-        sidebar.querySelectorAll('.nav-item').forEach(function(a) { a.addEventListener('click', close); });
-    }
-
-    /* Theme toggle */
-    function setTheme(theme) {
-        if (theme === 'light') {
-            document.documentElement.setAttribute('data-theme', 'light');
-        } else {
-            document.documentElement.removeAttribute('data-theme');
-        }
-        localStorage.setItem('mailpilot-theme', theme);
-        window.dispatchEvent(new CustomEvent('theme-changed', { detail: { theme: theme } }));
-    }
-    function currentTheme() {
-        return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
-    }
-    function toggleTheme() {
-        setTheme(currentTheme() === 'dark' ? 'light' : 'dark');
-    }
-    var themeBtn = document.getElementById('theme-toggle');
-    var mobileThemeBtn = document.getElementById('mobile-theme-toggle');
-    if (themeBtn) themeBtn.addEventListener('click', toggleTheme);
-    if (mobileThemeBtn) mobileThemeBtn.addEventListener('click', toggleTheme);
-})();
-</script>
 </body>
 </html>

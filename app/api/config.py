@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.auth import require_management
@@ -38,13 +38,20 @@ async def create_smtp_config(
 async def update_smtp_config(
     config_id: uuid.UUID,
     req: SmtpConfigUpdate,
+    expected_revision: int | None = Query(None, ge=1, le=2_147_483_647),
     db: AsyncSession = Depends(get_db),
     project: Project = Depends(require_management),
 ):
     existing = await smtp_service.get_smtp_config(db, config_id)
     if not existing or existing.project_id != project.id:
         raise HTTPException(status_code=404, detail="配置不存在")
-    updated = await smtp_service.update_smtp_config(db, config_id, **req.changes())
+    changes = req.changes()
+    if expected_revision is not None:
+        changes["expected_revision"] = str(expected_revision)
+    try:
+        updated = await smtp_service.update_smtp_config(db, config_id, **changes)
+    except smtp_service.StaleConfig:
+        raise HTTPException(409, "SMTP 配置已更新，请重新查询后核对修改") from None
     if updated is None:
         raise HTTPException(status_code=404, detail="配置不存在")
     return updated

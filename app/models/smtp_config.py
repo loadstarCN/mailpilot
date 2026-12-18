@@ -1,7 +1,17 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, func, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, generate_uuid
@@ -28,9 +38,12 @@ class SmtpConfig(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
+    revision: Mapped[int] = mapped_column(Integer, server_default="1")
+
     project = relationship("Project", back_populates="smtp_configs")
 
     __table_args__ = (
+        CheckConstraint("NOT is_default OR is_active", name="ck_smtp_default_active"),
         Index(
             "uq_smtp_default_per_project",
             "project_id",

@@ -1,11 +1,9 @@
 import asyncio
-import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..config import settings
 from ..models.project import Project
 from ..schemas.stats import HealthResponse, OverviewResponse, PeriodStats
 from ..services import stats_service
@@ -35,14 +33,11 @@ async def health_check():
 
 @router.get("/ready", response_model=HealthResponse)
 async def readiness(db: AsyncSession = Depends(get_db)):
-    last = worker_state.last_poll
-    if (
-        not worker_state.running
-        or last is None
-        or time.monotonic() - last
-        > max(settings.smtp_timeout + 15, settings.worker_poll_interval * 3)
-    ):
+    if not worker_state.poll_healthy:
         raise HTTPException(503, "Worker 暂未就绪")
+    callbacks = worker_state.callbacks
+    if callbacks is None or not callbacks.healthy:
+        raise HTTPException(503, "回调调度暂未就绪")
     try:
         async with asyncio.timeout(2):
             await db.execute(text("SELECT 1"))

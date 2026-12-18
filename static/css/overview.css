@@ -1,0 +1,127 @@
+/* 仪表盘和实时监控 */
+.metrics, .dashboard-grid, .channels, .monitor-grid { display: grid; gap: var(--gap); }
+.metrics { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.metric { padding: 17px var(--gap) 16px; color: var(--sub); }
+.metric > strong { display: block; font-size: clamp(27px,2.25vw,37px); line-height: 1.35; letter-spacing: -.045em; margin: 7px 0; }
+.metric > .row:first-child { font-weight: 570; }
+.metric-icon { background: color-mix(in srgb,var(--tone) 10%,transparent); display: grid; place-items: center; width: 35px; height: 35px; border-radius: 11px; color: var(--tone); flex: none; }
+.metric > .row:last-child .icon { color: var(--muted); width: 16px; }
+a.metric:hover { text-decoration: none; border-color: var(--tone); }
+.summary-strip, .summary-strip a, .more, .legend, .legend span, .live-totals { display: flex; align-items: center; gap: 8px; }
+.summary-strip, .live-totals { gap: 12px 21px; flex-wrap: wrap; color: var(--sub); font-size: 13px; }
+.summary-strip small { margin-left: auto; }
+.dashboard-grid { grid-template-columns: minmax(0,1.65fr) minmax(315px,1fr); align-items: start; }
+.more { font-size: 13px; gap: 3px; }
+/* 异常较少时三块并排，通道状态无需滚过空白区域。 */
+@media (min-width: 1181px) {
+    .compact-overview {
+        grid-template-columns: minmax(0, 1.25fr) minmax(265px, 1fr) minmax(245px, 1fr);
+        align-items: stretch;
+    }
+    .compact-overview > .stack { display: contents; }
+    .compact-overview .panel { display: flex; flex-direction: column; min-width: 0; }
+    .compact-overview .empty { flex: 1; align-content: center; padding-block: 24px; }
+    .compact-overview .exception { grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+    .compact-overview .exception time { grid-area: 1 / 2; }
+    .compact-overview .exception > div { grid-area: 2 / 1 / auto / -1; }
+    .compact-overview .exception > .icon { display: none; }
+}
+.more .icon, .exception > .icon, .channels .icon { width: 15px; height: 15px; }
+.exception {
+    display: grid;
+    grid-template-columns: 96px minmax(0,1fr) auto auto;
+    align-items: center;
+    gap: 13px;
+    padding: 14px var(--gap);
+    color: var(--muted);
+}
+.exception:hover { background: var(--raised); text-decoration: none; }
+.exception:last-child { border-radius: 0 0 var(--radius) var(--radius); }
+.exception + .exception, .queue-note { border-top: 1px solid var(--line); }
+.exception time { font-size: 13px; }
+.exception small { margin-top: 4px; }
+.counters { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
+.counters > * { display: grid; align-content: space-between; text-align: center; color: var(--muted); font-size: 13px; gap: 5px; }
+.counters > * + * { border-left: 1px solid var(--line); }
+.counters strong { font-size: 22px; line-height: 1.3; font-weight: 625; }
+.counters a:hover { color: var(--accent); text-decoration: none; }
+.queue-note { padding-top: 13px; margin-top: 16px; margin-bottom: 4px; font-size: 13px; }
+.ranking { padding: 16px var(--gap); list-style: none; }
+.ranking li { display: grid; grid-template-columns: 19px minmax(0,1.7fr) 1fr auto; align-items: center; gap: 11px; }
+.ranking li + li { margin-top: 14px; }
+.ranking li span:first-child { font: 13px var(--mono); color: var(--muted); }
+.ranking li:first-child span:first-child { color: var(--accent); }
+progress { display: block; width: 100%; appearance: none; height: 6px; background: var(--raised); color: var(--accent); border: none; border-radius: 10px; overflow: hidden; }
+progress::-webkit-progress-bar { background: var(--raised); }
+progress::-webkit-progress-value { background: currentColor; border-radius: 10px; }
+progress::-moz-progress-bar { background: currentColor; border-radius: 10px; }
+progress.high { color: var(--amber); }
+.channels { padding: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(100%,285px),1fr)); gap: 14px; }
+.channels > div:only-child { max-width: 560px; }
+.channels > div { min-width: 0; border: 1px solid var(--line); padding: 15px 17px; border-radius: 12px; }
+.channels > div > .row:nth-child(3) { margin-block: 14px 10px; font-size: 13px; }
+.channels a { justify-content: space-between; margin-bottom: 3px; }
+.quota { display: grid; grid-template-columns: 65px minmax(0,1fr) auto; gap: 10px; align-items: center; }
+.quota + .quota { margin-top: 5px; }
+.monitor-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.snapshot { margin-top: 14px; }
+.snapshot.warning-text { font-weight: 540; }
+#worker:has(.warning-text) #ws-running { --tone: var(--muted); }
+#ws-uptime { font-size: 19px; }
+#trend .snapshot { margin: 0; }
+.legend { gap: 18px; flex-wrap: wrap; font-size: 13px; }
+.legend b { font-size: 16px; }
+.series-total { color: var(--blue); }
+.series-success { color: var(--green); }
+.series-exceptions { color: var(--red); }
+#plot { width: 100%; height: 232px; margin: 12px 0; }
+#plot text { fill: var(--muted); font-size: 12px; }
+.gridline { stroke: var(--line); stroke-width: 1px; }
+.hit { fill: transparent; }
+.hit:hover { fill: color-mix(in srgb, var(--blue) 10%, transparent); }
+#trend-data { margin-top: 12px; }
+#trend-data td, #trend-data th { padding-block: 9px; }
+#activity-feed .exception { grid-template-columns: 96px minmax(0,1fr) auto; padding-inline: 5px; }
+#activity-feed:empty { display: none; }
+@media (max-width: 1180px) {
+    .summary-strip small { width: 100%; }
+    .metric { padding: 15px; }
+    .metric-icon { width: 29px; height: 29px; }
+    .metric > .row:last-child .icon { display: none; }
+    .exception { gap: 8px; grid-template-columns: 94px minmax(0,1fr) auto; }
+    .exception > .icon { display: none; }
+    .dashboard-grid { grid-template-columns: minmax(0,1.6fr) minmax(275px,1fr); }
+}
+@media (max-width: 860px) {
+    .metrics { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 13px; }
+    .dashboard-grid { grid-template-columns: minmax(0,1fr); }
+    .dashboard-grid > .stack { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 690px) {
+    .monitor-grid, .dashboard-grid > .stack { grid-template-columns: minmax(0,1fr); }
+    .metrics { gap: 10px; }
+    .metric { padding: 13px; }
+    .metric > .row:first-child { font-size: 13px; gap: 4px; }
+    .metric small { font-size: 12px; }
+    .metric-icon { width: 25px; height: 25px; border-radius: 8px; }
+    .metric-icon .icon { width: 16px; height: 16px; }
+    .summary-strip { gap: 9px; }
+    .summary-strip > span { flex-basis: 100%; }
+    .summary-strip a { gap: 5px; }
+    .summary-strip .badge { padding-inline: 6px; }
+    .exception, #activity-feed .exception { grid-template-columns: minmax(0,1fr) auto; gap: 6px; }
+    .exception time { grid-row: 1; grid-column: 2; }
+    .exception > div { grid-row: 2; grid-column: 1/-1; }
+    .exception small { margin-top: 1px; }
+    .legend, .live-totals { gap: 10px; }
+    .legend span { gap: 5px; }
+    .legend b { font-size: 14px; }
+    .live-totals > span { flex-basis: 100%; }
+    #trend-data td, #trend-data th { padding: 7px 4px; font-size: 12px; }
+}
+@media (max-width: 380px) {
+    .metric { padding: 11px; }
+    .metric-icon { display: none; }
+    .summary-strip .badge .icon { display: none; }
+    .counters strong, #ws-uptime { font-size: 17px; }
+}

@@ -6,7 +6,7 @@ from cryptography.fernet import Fernet
 
 
 class CryptoService:
-    """SMTP 密码的对称加密（Fernet，可逆）"""
+    """Fernet 加密，依靠服务配置保管主密钥。"""
 
     def __init__(self, secret_key: str):
         key = hashlib.sha256(secret_key.encode()).digest()
@@ -32,3 +32,12 @@ def verify_password(password: str, hashed: str) -> bool:
 def validate_admin_password(password: str) -> None:
     if not isinstance(password, str) or len(password.strip()) < 12 or len(password.encode()) > 72:
         raise ValueError("管理员密码至少 12 个字符，UTF-8 编码后不超过 72 字节")
+
+
+def project_crypto(secret_key: str) -> CryptoService:
+    # 管理密钥使用单独的加密上下文，不能与 SMTP 密文互换。
+    return CryptoService("mailpilot/project-key/v1:" + secret_key)
+
+
+def project_digest(api_key: str) -> str:
+    return hashlib.sha256(b"mailpilot/project-key/v1:" + api_key.encode()).hexdigest()

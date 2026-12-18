@@ -2,48 +2,70 @@ import asyncio
 import logging
 import time
 import uuid
+from contextlib import AsyncExitStack
 from datetime import datetime, timezone
+from typing import NamedTuple
 
 from aiosmtplib.errors import (
     SMTPConnectTimeoutError,
+    SMTPNotSupported,
     SMTPRecipientsRefused,
     SMTPResponseException,
-    SMTPServerDisconnected,
 )
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from ..config import settings
-from ..core.outbound import post_webhook
+from ..core.outbound import InvalidDestination, post_webhook
 from ..db import session as db_session
 from ..email_renderer.engine import render_email_template
 from ..models.email_task import EmailTask
 from ..models.project import Project
 from ..models.smtp_config import SmtpConfig
 from ..services.smtp_service import RateLimitExceeded, check_rate_limit
+from . import webhooks
 from .events import SendEvent, event_bus
 from .retry import schedule_retry_or_fail
-from .sender import refusal_details, send_email
+from .sender import message_id, refusal_details, send_email
+from .smtp_transport import BeforeDataFailure
 from .state import worker_state
 
 logger = logging.getLogger(__name__)
 
 
-async def fetch_next_task(db: AsyncSession) -> EmailTask | None:
+class TaskClaim(NamedTuple):
+    id: uuid.UUID
+    claim_id: uuid.UUID
+
+
+async def fetch_next_task(db: AsyncSession) -> TaskClaim | None:
+    """领取只返回编号。正文等到实际处理时，在核对领取资格的事务中读取。"""
     now = func.now()
+    # 大量远期定时任务时，优先级索引上的 LIMIT 1 仍可能遍历整个队列。
+    # 无关联子查询让数据库先从到期时间索引取最小值，空闲时跳过优先级扫描。
+    earliest = (
+        select(EmailTask.due_at())
+        .where(text("email_tasks.status IN ('pending', 'retry')"))
+        .order_by(EmailTask.due_at())
+        .limit(1)
+        .correlate(None)
+        .scalar_subquery()
+    )
     candidate = (
         select(EmailTask.id)
         .join(Project, EmailTask.project_id == Project.id)
         .where(
+            earliest <= now,
             Project.is_active.is_(True),
             EmailTask.status.in_(["pending", "retry"]),
-            or_(EmailTask.next_retry_at.is_(None), EmailTask.next_retry_at <= now),
-            or_(EmailTask.scheduled_at.is_(None), EmailTask.scheduled_at <= now),
+            EmailTask.due_at() <= now,
         )
         .order_by(EmailTask.priority.desc(), EmailTask.created_at.asc(), EmailTask.id)
         .limit(1)
         .with_for_update(skip_locked=True, of=EmailTask)
+        .suffix_with("FOR SHARE OF projects SKIP LOCKED")
     )
     task = (
         await db.execute(
@@ -53,13 +75,18 @@ async def fetch_next_task(db: AsyncSession) -> EmailTask | None:
                 status="processing",
                 processing_at=now,
                 claim_id=uuid.uuid4(),
+                reserved_at=None,
                 delivery_started_at=None,
+                result_at=None,
+                smtp_message_id=None,
+                smtp_name=None,
+                smtp_from=None,
             )
-            .returning(EmailTask)
+            .returning(EmailTask.id, EmailTask.claim_id)
         )
-    ).scalar_one_or_none()
+    ).one_or_none()
     await db.commit()
-    return task
+    return TaskClaim(*task) if task else None
 
 
 async def recover_stale_tasks(db: AsyncSession) -> None:
@@ -74,24 +101,42 @@ async def recover_stale_tasks(db: AsyncSession) -> None:
     await db.execute(
         stale.where(
             EmailTask.claim_id.is_not(None), EmailTask.delivery_started_at.is_(None)
-        ).values(status="retry", error="领取超时，尚未发送", claim_id=None, next_retry_at=None)
+        ).values(
+            status="retry",
+            error="领取超时，尚未发送",
+            claim_id=None,
+            next_retry_at=None,
+            reserved_at=None,
+        )
     )
     uncertain = await db.execute(
         stale.values(
             status="uncertain",
             claim_id=None,
+            result_at=func.now(),
             delivery_started_at=func.coalesce(EmailTask.delivery_started_at, func.now()),
             error="投递结果未写回，请核对 SMTP 记录后处理",
+        ).returning(
+            EmailTask.id,
+            EmailTask.status,
+            EmailTask.error,
+            EmailTask.delivery_round,
+            EmailTask.webhook_url,
         )
     )
+    records = uncertain.all()
+    for task in records:
+        webhooks.enqueue(db, task)
     await db.commit()
-    if uncertain.rowcount:
-        logger.warning("存在待核实的 SMTP 投递，共 %s 条", uncertain.rowcount)
+    if records:
+        logger.warning("存在待核实的 SMTP 投递，共 %s 条", len(records))
+        if _dispatcher:
+            _dispatcher.wake.set()
 
 
 async def _reserve(db: AsyncSession, task: EmailTask) -> SmtpConfig | None:
     """在配置行锁下检查并预留两个窗口的额度。事务提交后才允许连接 SMTP。"""
-    config_id = task.requested_smtp_id or task.smtp_config_id
+    config_id = task.requested_smtp_id or task.bound_smtp_id or task.smtp_config_id
     stmt = select(SmtpConfig).where(
         SmtpConfig.project_id == task.project_id,
         SmtpConfig.is_active.is_(True),
@@ -110,40 +155,92 @@ async def _reserve(db: AsyncSession, task: EmailTask) -> SmtpConfig | None:
         await db.commit()
         return None
     task.smtp_config_id = config.id
-    task.delivery_started_at = datetime.now(timezone.utc)
+    task.bound_smtp_id = config.id
+    task.reserved_at = datetime.now(timezone.utc)
+    task.smtp_message_id = message_id(task.id, config.from_email)
+    task.smtp_name = config.name or config.host
+    task.smtp_from = config.from_email
     task.next_retry_at = None
     await db.commit()
     return config
 
 
-async def _finish(task_id, claim_id, project_name, error, refused, uncertain=False):
+async def _begin_data(task_id: uuid.UUID, claim_id: uuid.UUID, refused: dict) -> None:
+    """最后一次校验租约。落库后才将 DATA 交给 SMTP 库。"""
     async with db_session.async_session_maker() as db:
-        task = await db.get(EmailTask, task_id, with_for_update=True)
+        marked = await db.scalar(
+            update(EmailTask)
+            .where(
+                EmailTask.id == task_id,
+                EmailTask.status == "processing",
+                EmailTask.claim_id == claim_id,
+                EmailTask.reserved_at.is_not(None),
+                EmailTask.delivery_started_at.is_(None),
+            )
+            .values(delivery_started_at=func.now(), rejected_recipients=refused or None)
+            .returning(EmailTask.id)
+        )
+        if not marked:
+            raise BeforeDataFailure("任务已失去领取资格")
+        await db.commit()
+
+
+async def _finish(
+    task_id, claim_id, project_name, error, refused, uncertain=False, permanent=False
+):
+    async with db_session.async_session_maker() as db:
+        task = await db.get(
+            EmailTask,
+            task_id,
+            with_for_update=True,
+            options=(
+                defer(EmailTask.body_html),
+                defer(EmailTask.body_text),
+                defer(EmailTask.template_vars),
+                defer(EmailTask.attachments),
+            ),
+        )
         if not task or task.status != "processing" or task.claim_id != claim_id:
             logger.warning("任务已不属于本次领取，跳过回写 task=%s", task_id)
             return
         task.claim_id = None
         task.rejected_recipients = refused or None
+        task.result_at = datetime.now(timezone.utc)
+        if error is not None:
+            # 仅保存有限的历史摘要，正文、凭据和收件地址不进记录。
+            attempts = task.attempt_history or []
+            task.attempt_history = attempts[-19:] + [
+                {
+                    "at": task.result_at.isoformat(),
+                    "round": task.delivery_round,
+                    "data_at": task.delivery_started_at.isoformat()
+                    if task.delivery_started_at
+                    else None,
+                    "smtp": task.smtp_name,
+                    "smtp_id": str(task.bound_smtp_id) if task.bound_smtp_id else None,
+                    "message_id": task.smtp_message_id,
+                    "error": error,
+                }
+            ]
         if uncertain:
             task.status = "uncertain"
             task.error = error
-            await db.commit()
         elif error is not None:
             task.delivery_started_at = None
-            if refused and any(reply["code"] >= 500 for reply in refused.values()):
+            if permanent:
                 # 对方已明确拒绝整封邮件，不能在下一次尝试中自动重放永久拒收。
                 task.status = "failed"
                 task.error = error
                 task.retry_count += 1
                 task.next_retry_at = None
-                await db.commit()
             else:
-                await schedule_retry_or_fail(db, task, error)
+                await schedule_retry_or_fail(db, task, error, commit=False)
         else:
-            task.sent_at = datetime.now(timezone.utc)
+            task.sent_at = task.result_at
             task.status = "partial" if refused else "sent"
             task.error = f"{len(refused)} 个收件人被拒收" if refused else None
-            await db.commit()
+        event_id = webhooks.enqueue(db, task)
+        await db.commit()
 
     await event_bus.publish(
         SendEvent(
@@ -155,30 +252,40 @@ async def _finish(task_id, claim_id, project_name, error, refused, uncertain=Fal
             error=task.error,
         )
     )
-    if task.webhook_url and task.status != "retry":
-        args = (task.webhook_url, str(task_id), task.status, task.error)
-        if _callbacks is None:
-            await _notify_webhook(*args)
+    if event_id:
+        if _dispatcher:
+            _dispatcher.wake.set()
         else:
-            try:
-                _callbacks.put_nowait(args)
-            except asyncio.QueueFull:
-                logger.warning("回调队列已满，放弃回调 task=%s", task_id)
+            # 独立运行单次任务时同样使用持久化事件及领取规则。
+            await webhooks.dispatch_one(_notify_webhook, event_id)
 
 
 async def process_task(task_id, claim_id=None) -> None:
     """领取、SMTP、回写三段分离，网络请求期间不占用数据库连接。"""
     worker_state.active_count += 1
     error = None
-    refused = None
+    refused = {}
     project_name = ""
     uncertain = False
+    permanent = False
     submitting = False
+
+    async def before_data():
+        nonlocal submitting
+        await _begin_data(task_id, claim_id, refused)
+        submitting = True
+
+    cleanup = AsyncExitStack()
     try:
         try:
             async with db_session.async_session_maker() as db:
                 task = await db.get(EmailTask, task_id, with_for_update=True)
-                if not task or task.status != "processing" or task.delivery_started_at is not None:
+                if (
+                    not task
+                    or task.status != "processing"
+                    or task.reserved_at is not None
+                    or task.delivery_started_at is not None
+                ):
                     return
                 if not task.claim_id or (claim_id is not None and task.claim_id != claim_id):
                     return
@@ -200,22 +307,36 @@ async def process_task(task_id, claim_id=None) -> None:
                         task.template_vars or {},
                         created_at=task.created_at,
                     )
+                # 同轮只过滤明确永久拒收的地址，临时错误仍可自动重试。
+                refused.update(
+                    {
+                        address: reply
+                        for address, reply in (task.rejected_recipients or {}).items()
+                        if 500 <= reply["code"] < 600
+                    }
+                )
                 config = await _reserve(db, task)
                 if config is None:
                     return
 
-            submitting = True
-            refused = await send_email(
+            def eligible(addresses):
+                return [address for address in addresses or [] if address not in refused]
+
+            current = await send_email(
                 config,
-                task.to_addrs,
+                eligible(task.to_addrs),
                 task.subject,
                 body_html=task.body_html,
                 body_text=task.body_text,
-                cc_addrs=task.cc_addrs,
-                bcc_addrs=task.bcc_addrs,
+                cc_addrs=eligible(task.cc_addrs) or None,
+                bcc_addrs=eligible(task.bcc_addrs) or None,
                 reply_to=task.reply_to,
                 task_id=task_id,
+                before_data=before_data,
+                cleanup=cleanup,
+                rejections=refused,
             )
+            refused.update(current)
         except Exception as exc:
             if claim_id is None:
                 raise
@@ -223,43 +344,66 @@ async def process_task(task_id, claim_id=None) -> None:
             if isinstance(exc, SQLAlchemyError):
                 error = "数据库操作失败"
             elif isinstance(exc, SMTPRecipientsRefused):
-                refused = refusal_details({reply.recipient: reply for reply in exc.recipients})
+                refused.update(
+                    refusal_details({reply.recipient: reply for reply in exc.recipients})
+                )
+                permanent = any(500 <= reply.code < 600 for reply in exc.recipients)
                 error = "全部收件人被拒收"
+            elif isinstance(exc, SMTPNotSupported):
+                permanent = True
+                error = "SMTP 通道不支持此次发送所需的功能，请检查 SMTPUTF8 与认证方式"
             elif isinstance(exc, SMTPConnectTimeoutError):
                 error = "SMTP 连接超时"
-            elif isinstance(exc, SMTPResponseException):
+            elif isinstance(exc, SMTPResponseException) and 400 <= exc.code < 600:
                 error = f"SMTP 返回 {exc.code}（{type(exc).__name__}）"
-            elif submitting and isinstance(exc, (SMTPServerDisconnected, TimeoutError)):
+                permanent = 500 <= exc.code < 600
+            elif submitting:
+                # DATA 阶段没有明确的成功或拒收答复，包含断线和格式异常的响应。
                 uncertain = True
-                error = f"SMTP 响应中断，投递结果待核实（{type(exc).__name__}）"
+                error = f"SMTP 未确认最终结果，投递待核实（{type(exc).__name__}）"
             else:
                 error = (str(exc).strip().replace("\x00", "") or type(exc).__name__)[:1000]
             logger.error("发送失败 task=%s, reason=%s", task_id, type(exc).__name__)
-        await _finish(task_id, claim_id, project_name, error, refused, uncertain)
+        await _finish(task_id, claim_id, project_name, error, refused, uncertain, permanent)
     finally:
-        worker_state.active_count -= 1
+        try:
+            await cleanup.aclose()
+        finally:
+            worker_state.active_count -= 1
 
 
-async def _notify_webhook(url: str, task_id: str, status: str, error: str | None = None) -> None:
+async def _notify_webhook(
+    url: str,
+    task_id: str,
+    status: str,
+    error: str | None = None,
+    *,
+    event_id: str,
+    delivery_round: int,
+) -> webhooks.Result:
+    payload = {
+        "event_id": event_id,
+        "task_id": task_id,
+        "delivery_round": delivery_round,
+        "status": status,
+        "error": error,
+    }
     try:
         async with asyncio.timeout(10):
-            code = await post_webhook(url, {"task_id": task_id, "status": status, "error": error})
-        if not 200 <= code < 300:
-            logger.warning("回调失败 task=%s, HTTP %s", task_id, code)
+            code = await post_webhook(url, payload)
+        if 200 <= code < 300:
+            return webhooks.Result()
+        detail = f"HTTP {code}"
+        retry = code in (408, 425, 429) or 500 <= code < 600
     except Exception as exc:
-        logger.warning("回调失败 task=%s, reason=%s", task_id, type(exc).__name__)
+        # 永远不将带凭据或查询参数的地址写入日志或错误列。
+        detail = type(exc).__name__
+        retry = not isinstance(exc, InvalidDestination)
+    logger.warning("回调失败 task=%s event=%s reason=%s", task_id, event_id, detail)
+    return webhooks.Result(error=detail, retry=retry)
 
 
-_callbacks: asyncio.Queue | None = None
-
-
-async def _webhook_worker(queue: asyncio.Queue) -> None:
-    while True:
-        args = await queue.get()
-        try:
-            await _notify_webhook(*args)
-        finally:
-            queue.task_done()
+_dispatcher: webhooks.Dispatcher | None = None
 
 
 async def _run_claim(task_id, claim_id):
@@ -270,13 +414,13 @@ async def _run_claim(task_id, claim_id):
 
 
 async def worker_loop() -> None:
-    global _callbacks
+    global _dispatcher
     worker_state.running = True
     worker_state.started_at = time.time()
     worker_state.last_poll = None
     active: set[asyncio.Task] = set()
-    _callbacks = asyncio.Queue(maxsize=512)
-    callbacks = [asyncio.create_task(_webhook_worker(_callbacks)) for _ in range(2)]
+    _dispatcher = webhooks.Dispatcher(_notify_webhook)
+    worker_state.callbacks = _dispatcher.health
     next_recovery = 0
     try:
         while worker_state.running:
@@ -312,11 +456,6 @@ async def worker_loop() -> None:
             for job in pending:
                 job.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
-        try:
-            await asyncio.wait_for(_callbacks.join(), timeout=10)
-        except TimeoutError:
-            logger.warning("停机时回调队列未完全排空")
-        for job in callbacks:
-            job.cancel()
-        await asyncio.gather(*callbacks, return_exceptions=True)
-        _callbacks = None
+        await _dispatcher.close()
+        _dispatcher = None
+        worker_state.callbacks = None

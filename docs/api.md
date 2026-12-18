@@ -13,7 +13,7 @@ Mailpilot 是一个统一邮件发送服务，提供异步邮件队列、模板�
 
 ## 认证
 
-每个项目有独立的 API Key，在管理界面的「项目」页面获取。
+每个项目有独立的密钥。管理员可以在「项目管理」验证当前登录密码，按项目查看管理密钥。列表只显示摘要标识，管理密钥以密文保存。轮换后原值立即失效。
 
 ```
 X-API-Key: your-api-key-here
@@ -47,11 +47,23 @@ X-API-Key: your-api-key-here
 
 ## 一、发送邮件
 
+两个发送接口都支持可选请求头 `Idempotency-Key`。同一笔业务的超时重试请复用原键和原内容，新业务请使用新键。
+
+```http
+Idempotency-Key: order-72403-shipping-notice
+```
+
+- 键须为 1 至 128 个可见 ASCII 字符，区分大小写，不允许空格和重复请求头。不提供时每次都创建独立任务。
+- 同一项目的两个发送接口共用键空间。服务对校验后的请求字段和发送方式计算摘要。JSON 对象的键顺序与等价默认值不影响判断，数组顺序会影响判断。
+- 同键同内容的并发或重复请求会得到同一个 `task_id` 和任务**当前**状态。重放不会重新渲染已修改或删除的模板。换内容或换发送方式会返回 409。
+- 键与任务在同一事务中提交，只有成功创建任务才占用键。映射随任务保留，删除任务或项目时一并清除。取消、失败和手动重试不会释放该键。此机制覆盖入队去重，SMTP 结果待核实时仍需人工核实。
+
+
 ### 1.1 直接发送
 
 **POST** `/send`
 
-直接传入邮件内容。提交成功表示任务已创建，最终结果请查询任务。每项正文按 UTF-8 计最多 512,000 字节，主题不得含换行。未指定配置时由 Worker 选择当前启用的默认配置。显式指定的通道如被停用或删除，系统不会自动改走其他通道。定时发送时间必须包含时区。
+直接传入邮件内容。提交成功表示任务已创建，最终结果请查询任务。每项正文按 UTF-8 计最多 512,000 字节，主题不得含换行。未指定配置时，Worker 首次预留额度会选择当前启用的默认通道。同一轮的自动重试固定使用这个通道，停用或删除后不会自行切换。手动整封重试会为未指定通道的任务重新选择当前默认通道。显式指定的通道如被停用或删除，系统不会自动改走其他通道。定时发送时间必须包含时区。
 
 **请求体**
 
@@ -160,6 +172,7 @@ X-API-Key: your-api-key-here
   "subject": "您的订单已发货",
   "status": "sent",
   "priority": 0,
+  "delivery_round": 1,
   "retry_count": 0,
   "max_retries": 3,
   "error": null,
@@ -174,7 +187,7 @@ X-API-Key: your-api-key-here
 
 ---
 
-`rejected_recipients` 按地址记录 SMTP 拒收码和简短原因，例如 `{"later@example.com":{"code":450,"message":"try later"}}`。`partial` 中其余信封收件人已被 SMTP 接受。`sent_at` 表示全部或部分接受时间。`retry_count` 记录本轮失败次数，限流等待不增加该值。
+`rejected_recipients` 按地址记录 SMTP 拒收码和简短原因，例如 `{"later@example.com":{"code":450,"message":"try later"}}`。`partial` 中其余信封收件人已被 SMTP 接受。`sent_at` 表示全部或部分接受时间。`retry_count` 记录本轮失败次数，限流等待不增加该值。`max_retries` 是初次尝试后允许的自动重试次数。例如默认允许重试 3 次，耗尽时本轮可累计失败 4 次。`delivery_round` 表示投递轮次。收到 SMTP 的 354 许可之前临时断开可以重试。正文提交后未获得明确答复时标记 `uncertain`，不自动重试。同轮发生临时故障时已永久拒收的地址不会进入下一次自动尝试。
 
 ### 2.2 查询任务列表
 
@@ -223,9 +236,11 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 
 ### 2.4 手动重试
 
-**POST** `/tasks/{task_id}/retry`
+**POST** `/tasks/{task_id}/retry?expected_round=1`
 
-将 `failed` 状态的任务重新放入队列。
+请传入上次查询得到的 `delivery_round` 作为 `expected_round`。为兼容首次重试，省略参数等同于 1。轮次变化时返回 409，请重新查询，核实失败原因并由操作员确认后再发起下一轮。
+
+将尚未创建补发任务的 `failed` 任务重新放入队列。原任务编号保持不变，轮次加一，失败次数清零。整封重试会包含所有地址，若存在永久拒收，请先确认原因已解决。已部分接收或待核实的任务禁止整封重试。
 
 **响应示例**
 
@@ -239,7 +254,7 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 
 **POST** `/tasks/{task_id}/retry-rejected`
 
-对 `partial` 任务只补发 SMTP 返回 4xx 的地址，保留原正文、配置、抄送和密送角色。返回 `{"task_id":"补发任务的 UUID"}`。重复请求返回同一编号，原任务保留原结果并通过 `retry_task_id` 关联补发任务。永久拒收地址和已接受地址不会收到补发。没有符合条件的地址时返回 400。补发任务沿用原回调地址，回调中使用新编号。
+对 `partial` 或全部拒收的 `failed` 任务，只补发有明确 SMTP 4xx 记录的地址，保留原正文、配置、抄送和密送角色。返回 `{"task_id":"补发任务的 UUID"}`。重复请求返回同一编号，原任务保留原结果并通过 `retry_task_id` 关联补发任务。永久拒收地址和已接受地址不会收到补发。没有符合条件的地址时返回 400。补发任务沿用原回调地址，回调中使用新编号。
 
 ---
 
@@ -374,7 +389,7 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 
 ## 四、SMTP 配置管理
 
-仅管理密钥可用。每个项目最多一个默认配置。默认允许公网 SMTP 的加密传输，端口为 25、465、587 或 2525。特殊目标必须由服务运维人员显式许可。限额按每个配置的滚动 1 小时和 24 小时计算，包含已接受、部分接受、在途预留和窗口内结果不明的任务。每次提交按邮件计数。
+仅管理密钥可用。每个项目最多一个默认配置。只有启用的配置能设为默认。要停用当前默认项，请先选好替代项，或在同一请求中将 `is_default` 与 `is_active` 都设为 `false`。未指定通道且没有可用默认配置的任务将进入重试或失败。默认允许公网 SMTP 的加密传输，端口为 25、465、587 或 2525。特殊目标必须由服务运维人员显式许可。限额按每个配置的滚动 1 小时和 24 小时计算，包含已接受、部分接受、在途预留和窗口内结果不明的任务。每次提交按邮件计数。
 
 ### 4.1 获取 SMTP 配置列表
 
@@ -388,6 +403,7 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
     "id": "...",
     "project_id": "...",
     "name": "主发送",
+    "revision": 1,
     "host": "smtp.example.com",
     "port": 587,
     "username": "sender@example.com",
@@ -418,7 +434,7 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 | `port` | `integer` | ❌ | 端口号，默认 `587` |
 | `username` | `string` | ✅ | SMTP 用户名 |
 | `password` | `string` | ✅ | SMTP 密码 |
-| `from_email` | `string` | ✅ | 发件人邮箱 |
+| `from_email` | `string` | ✅ | 发件人邮箱。使用非 ASCII 信封地址时需确保通道支持 `SMTPUTF8`，否则本轮失败 |
 | `name` | `string` | ❌ | 配置名称 |
 | `use_tls` | `boolean` | ❌ | 使用 STARTTLS，默认 `true` |
 | `use_ssl` | `boolean` | ❌ | 使用隐式 TLS，默认 `false`，开启时优先于 STARTTLS |
@@ -426,6 +442,7 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 | `max_per_hour` | `integer` | ❌ | 每小时最大发送数，默认 `100` |
 | `max_per_day` | `integer` | ❌ | 每天最大发送数（按滚动 24 小时计），默认 `null`；`null` / `0` 表示不限 |
 | `is_default` | `boolean` | ❌ | 是否为默认配置，默认 `false` |
+| `is_active` | `boolean` | ❌ | 是否启用，默认 `true` |
 
 ---
 
@@ -433,7 +450,7 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 
 **PUT** `/config/smtp/{config_id}`
 
-只传需要修改的字段。更改主机、端口、用户名或传输模式时必须重新提供非空密码。响应不包含密码。`name` 和 `from_name` 可传 `null` 清空。`max_per_day` 显式传 `null` 或 `0` 表示改为不限。
+只传需要修改的字段。多端编辑时建议加上查询参数 `?expected_revision=1`，值取自上一次查询的 `revision`。通道被修改或失去默认状态后版本号会改变，使用旧版本号更新将返回 409。省略参数时保留原有更新方式。更改主机、端口、用户名或传输模式时必须重新提供非空密码。响应不包含密码。`name` 和 `from_name` 可传 `null` 清空。`max_per_day` 显式传 `null` 或 `0` 表示改为不限。
 
 ---
 
@@ -492,127 +509,116 @@ GET /api/v1/tasks?status=failed&page=1&page_size=20
 
 **GET** `/ready`
 
-无需认证。数据库可查询、Worker 正在运行且近期成功轮询时返回 200 和 `{"status":"ok"}`，否则返回 503。此检查不连接 SMTP。
+无需认证。数据库可查询、Worker 正在运行且近期成功轮询时返回 200 和 `{"status":"ok"}`，否则返回 503。回调调度器尚未完成首次扫描、或最近 30 秒内未成功扫描，也会返回 503。外部目标返回 HTTP 错误只反映在回调记录中。此检查不连接 SMTP。
 
 ---
 
 ## 六、Webhook 回调
 
-发送请求时传入 `webhook_url`，Worker 写回结果后会尝试向该地址发送 POST 请求。
+发送时可传入 `webhook_url`。Worker 把最终结果和待通知事件写入同一数据库事务，再异步发出 HTTP POST。回调失败不会重发邮件。接收方应能处理重复、乱序和最终未送达三种情况。
 
 ### 触发时机
 
-| 触发条件 | `status` 值 | 说明 |
-|---------|------------|------|
-| 邮件发送成功 | `sent` | SMTP 服务器接受了邮件 |
-| 部分拒收 | `partial` | 通过任务查询读取拒收明细 |
-| SMTP 交互中断且结果未知 | `uncertain` | 核实前避免再次投递 |
-| 永久拒收或用尽重试 | `failed` | 已不再重试，最终失败 |
+| 结果 | 业务处理 |
+| --- | --- |
+| `sent` | SMTP 已接受全部收件人。最终入箱仍取决于接收方。 |
+| `partial` | 从任务详情读取拒收明细。只向需要补发的地址发送。 |
+| `uncertain` | 核对服务商投递记录。包含新版本在领取超时恢复时判定的待核实结果。 |
+| `failed` | 永久拒收或自动重试耗尽。人工重试后可能有下一轮结果。 |
 
-> 等待重试、取消、迁移和超时恢复处理不会触发回调。
+排队、等待重试、取消均不生成事件。升级时不会为已有历史结果补建回调。
 
 ### 回调请求格式
 
-Mailpilot 向 `webhook_url` 发送 **HTTP POST** 请求，`Content-Type: application/json`。
-
-**成功示例**
+请求类型为 `application/json`。同一任务的第一轮失败和人工重试后的第二轮成功会产生两个独立事件。
 
 ```json
 {
+  "event_id": "135b23ce-7270-4a43-b93c-23e62d61547d",
   "task_id": "550e8400-e29b-41d4-a716-446655440000",
+  "delivery_round": 1,
+  "status": "failed",
+  "error": "SMTP 返回 554（SMTPDataError）"
+}
+```
+
+```json
+{
+  "event_id": "49737c0e-75fe-4f9f-bfa8-5661b8d6d478",
+  "task_id": "550e8400-e29b-41d4-a716-446655440000",
+  "delivery_round": 2,
   "status": "sent",
   "error": null
 }
 ```
 
-**失败示例**
+| 字段 | 含义 |
+| --- | --- |
+| `event_id` | 单个结果事件的 UUID。回调重发时保持不变，用于去重。 |
+| `task_id` | 原任务 UUID。按拒收地址补发会创建新任务。 |
+| `delivery_round` | 从 1 递增的整数。人工整封重试开启下一轮，自动退避重试仍属同一轮。 |
+| `status` | 该轮最终的投递状态。 |
+| `error` | 失败、拒收或待核实的原因。全部接受时为 `null`。 |
 
-```json
-{
-  "task_id": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "failed",
-  "error": "Connection refused: mx.example.com:25"
-}
-```
+### 投递和重试
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `task_id` | `string` | 任务 UUID |
-| `status` | `string` | `sent`、`failed`、`partial` 或 `uncertain` |
-| `error` | `string \| null` | 失败原因，成功时为 `null` |
-
-### 注意事项
-
-- 只支持公网 HTTP(S) 地址，最多 500 个字符，不能包含凭据或片段。建议使用 HTTPS。服务核验全部解析地址且不跟随重定向。
-- 回调使用独立的有界内存队列，进程退出或队列满时可能丢失。接收端应按任务编号去重并查询任务确认结果。
-- 回调超时为 **10 秒**，超时或失败后**不重试**，请确保接收端能快速响应（立即返回 200，异步处理业务逻辑）
-- 如不需要实时回调，可改用轮询 `GET /tasks/{task_id}` 查询状态
+- URL 最多 500 个字符，仅允许公网 HTTP(S) 地址，不能包含用户信息或片段。建议使用 HTTPS。服务每次都校验解析结果，不跟随重定向。
+- 单次请求总超时 10 秒，收到任意 2xx 即完成。网络异常、超时、408、425、429 和 5xx 可再试 4 次，间隔依次为 30 秒、2 分钟、10 分钟、1 小时。其他 HTTP 响应和不允许的目标会终止该事件。
+- 服务重启后会继续处理数据库中的待发送事件。处理进程意外退出时，已领取事件在 60 秒租约过期后可再次领取。每次领取都占用一次尝试，最多 5 次。第 5 次结果未写回时，租约到期后停止并提示核对接收端记录。回调可能已被对端接收，重复请求仍用原 `event_id`。
+- 在管理端「任务管理」筛选“回调待处理”或“回调最终失败”。详情按每页 20 轮显示事件编号、尝试次数、错误和下次执行时间，可加载更早记录。首页按回调事件和涉及的任务分别计数。投递结果以 `GET /tasks/{task_id}` 回查为准，重要业务应定期对账。
 
 ### 接收端示例
 
-#### Python（FastAPI）
+回调可能先于发送接口的 HTTP 响应到达。发送前先生成随机的业务关联编号（例如 UUIDv4）并在本地保存发送意图。把编号放入自己的回调路径，例如 `https://hooks.example.com/hooks/email-status/{ref}`。收到发送响应后，在事务中把该编号与返回的任务号绑定。如果响应丢失，用原幂等键和相同内容取回任务号。
+
+回调没有附带签名，关联编号只能用于查找本地记录。对已登记、短时间内等待绑定的任务返回 503，让服务稍后重试。对于新建的临时拒收补发任务，可回查原任务的 `retry_task_id` 后补充绑定。未知关联以及确认不匹配的任务返回 404。不要信任回调正文中的业务信息。以下 FastAPI 示例将业务存储留给接入方实现。
 
 ```python
-from fastapi import FastAPI, Request
+from uuid import UUID
+
+import httpx
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
 
 app = FastAPI()
 
-@app.post("/hooks/email-status")
-async def receive_webhook(request: Request):
-    data = await request.json()
-    task_id = data["task_id"]
-    status  = data["status"]
-    error   = data.get("error")
 
-    if status == "sent":
-        print(f"邮件 {task_id} 发送成功")
-    elif status == "failed":
-        print(f"邮件 {task_id} 发送失败：{error}")
+class Event(BaseModel):
+    event_id: UUID
+    task_id: UUID
+    delivery_round: int = Field(ge=1)
 
-    return {"ok": True}  # 必须返回 2xx，否则 Mailpilot 记录回调失败
+
+@app.post("/hooks/email-status/{ref}")
+async def receive(ref: UUID, event: Event):
+    # 发送前已在业务库中登记 ref。配置从本地读取。
+    intent = await lookup_intent(ref)
+    if not intent:
+        raise HTTPException(404, "未知关联")
+    if not await matches_registered_task(intent, event.task_id):
+        if intent.awaiting_binding:  # 有限等待，例如登记后的 5 分钟内
+            raise HTTPException(503, "正在绑定任务号")
+        raise HTTPException(404, "任务不匹配")
+    project = intent.project
+    try:
+        async with httpx.AsyncClient(timeout=4) as client:
+            result = await client.get(
+                f"{project.api_base}/tasks/{event.task_id}",
+                headers={"X-API-Key": project.sender_key},
+            )
+            result.raise_for_status()
+    except httpx.HTTPError:
+        raise HTTPException(503, "暂时无法核对任务")
+    task = result.json()
+    if event.delivery_round == task["delivery_round"] and task["status"] in {
+        "sent", "partial", "uncertain", "failed"
+    }:
+        # 同一事务按 event_id 去重，并仅允许更高轮次覆盖已有结果。
+        await store_result_once(event.event_id, task)
+    return {"ok": True}
 ```
 
-#### Python（Flask）
-
-```python
-from flask import Flask, request, jsonify
-
-app = Flask(__name__)
-
-@app.post("/hooks/email-status")
-def receive_webhook():
-    data    = request.get_json()
-    task_id = data["task_id"]
-    status  = data["status"]
-    error   = data.get("error")
-
-    if status == "sent":
-        print(f"邮件 {task_id} 发送成功")
-    elif status == "failed":
-        print(f"邮件 {task_id} 发送失败：{error}")
-
-    return jsonify({"ok": True})
-```
-
-#### Node.js（Express）
-
-```js
-const express = require('express');
-const app = express();
-app.use(express.json());
-
-app.post('/hooks/email-status', (req, res) => {
-  const { task_id, status, error } = req.body;
-
-  if (status === 'sent') {
-    console.log(`邮件 ${task_id} 发送成功`);
-  } else if (status === 'failed') {
-    console.log(`邮件 ${task_id} 发送失败：${error}`);
-  }
-
-  res.json({ ok: true }); // 必须返回 2xx
-});
-```
+在 `store_result_once` 中为事件编号建立唯一约束，并对本地任务按轮次做条件更新。业务处理与事件记录一并提交后再返回 2xx。重复事件和过期轮次可以直接返回 2xx。若历史接收端只按 `task_id` 去重，升级前请改为回查当前结果并更新。
 
 ---
 
@@ -631,7 +637,7 @@ app.post('/hooks/email-status', (req, res) => {
 | `400` | 请求参数错误（如 smtp_config 不是有效 UUID） |
 | `401` | API Key 无效或缺失 |
 | `403` | 发信密钥不能管理模板或 SMTP |
-| `409` | 唯一约束冲突或关联记录已变化 |
+| `409` | 同一幂等键对应不同内容、唯一约束冲突或关联记录已变化 |
 | `503` | 依赖或 Worker 暂未就绪 |
 | `404` | 资源不存在（模板、任务） |
 | `422` | 请求体格式错误（字段类型不匹配等） |
@@ -654,7 +660,7 @@ headers = {"X-API-Key": API_KEY}
 # 模板发送
 resp = httpx.post(
     f"{BASE_URL}/send/template",
-    headers=headers,
+    headers={**headers, "Idempotency-Key": "registration-72403-pending"},
     json={
         "to": ["user@example.com"],
         "template": "registration_pending",
@@ -665,6 +671,7 @@ resp = httpx.post(
         },
     },
 )
+resp.raise_for_status()
 task_id = resp.json()["task_id"]
 
 # 查询结果

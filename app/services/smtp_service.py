@@ -5,11 +5,13 @@ from datetime import datetime, timedelta, timezone
 import aiosmtplib
 from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from ..config import settings
 from ..core.outbound import InvalidDestination, smtp_connection_options, validate_smtp_endpoint
 from ..core.security import CryptoService
 from ..models.email_task import EmailTask
+from ..models.project import Project
 from ..models.smtp_config import SmtpConfig
 
 # 限流窗口：window → (SQL 时间间隔, 窗口时长, 提示文案)
@@ -17,6 +19,10 @@ _RATE_WINDOWS = {
     "hour": ("interval '1 hour'", timedelta(hours=1), "每小时"),
     "day": ("interval '24 hours'", timedelta(hours=24), "每天"),
 }
+
+
+class StaleConfig(Exception):
+    """编辑表单的版本已经过期。"""
 
 
 class RateLimitExceeded(Exception):
@@ -32,20 +38,24 @@ class RateLimitExceeded(Exception):
         super().__init__(f"超过{_RATE_WINDOWS[window][2]} {limit} 封限制")
 
 
-async def _count_sent_in_window(
-    db: AsyncSession, smtp_config_id, interval: str
-) -> tuple[int, datetime | None]:
-    """一次快照统计已接受、已预留及待核实邮件，避免状态切换时漏计。"""
-    cutoff = func.now() - text(interval)
+def usage_in_window(cutoff):
+    """额度检查与通道仪表盘共用一个口径，包含已接受、已预留及待核实邮件。"""
     delivered = and_(
         or_(EmailTask.status == "sent", EmailTask.status == "partial"),
         EmailTask.sent_at >= cutoff,
     )
     reserved = and_(
         EmailTask.status.in_(["processing", "uncertain"]),
-        EmailTask.delivery_started_at.is_not(None),
+        or_(EmailTask.reserved_at.is_not(None), EmailTask.delivery_started_at.is_not(None)),
         or_(EmailTask.status == "processing", EmailTask.delivery_started_at >= cutoff),
     )
+    return or_(delivered, reserved)
+
+
+async def _count_sent_in_window(
+    db: AsyncSession, smtp_config_id, interval: str
+) -> tuple[int, datetime | None]:
+    cutoff = func.now() - text(interval)
     # 占用最后一个名额的发送可能失败。在途时短暂延后再检查，避免空等一天。
     effective_time = case(
         (EmailTask.status == "processing", cutoff + text("interval '10 seconds'")),
@@ -53,7 +63,7 @@ async def _count_sent_in_window(
     )
     result = await db.execute(
         select(func.count(EmailTask.id), func.min(effective_time)).where(
-            EmailTask.smtp_config_id == smtp_config_id, or_(delivered, reserved)
+            EmailTask.smtp_config_id == smtp_config_id, usage_in_window(cutoff)
         )
     )
     count, earliest = result.one()
@@ -105,7 +115,12 @@ async def _clear_project_defaults(
     )
     if exclude_id is not None:
         stmt = stmt.where(SmtpConfig.id != exclude_id)
-    await db.execute(stmt.values(is_default=False))
+    await db.execute(stmt.values(is_default=False, revision=SmtpConfig.revision + 1))
+
+
+def _validate_default(is_default: bool, is_active: bool) -> None:
+    if is_default and not is_active:
+        raise InvalidDestination("停用的通道不能设为默认，请先选择其他默认通道或取消默认")
 
 
 async def create_smtp_config(
@@ -127,7 +142,9 @@ async def create_smtp_config(
     is_active: bool = True,
 ) -> SmtpConfig:
     validate_smtp_endpoint(host, port, use_tls or use_ssl)
+    _validate_default(is_default, is_active)
     if is_default:
+        await db.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
         await _clear_project_defaults(db, project_id)
     config = SmtpConfig(
         project_id=project_id,
@@ -154,7 +171,11 @@ async def create_smtp_config(
 async def list_smtp_configs(
     db: AsyncSession, project_id: uuid.UUID | None = None
 ) -> list[SmtpConfig]:
-    stmt = select(SmtpConfig).order_by(SmtpConfig.created_at.desc())
+    stmt = (
+        select(SmtpConfig)
+        .options(defer(SmtpConfig.password))
+        .order_by(SmtpConfig.created_at.desc())
+    )
     if project_id:
         stmt = stmt.where(SmtpConfig.project_id == project_id)
     result = await db.execute(stmt)
@@ -179,11 +200,27 @@ async def get_default_config(db: AsyncSession, project_id: uuid.UUID) -> SmtpCon
 async def update_smtp_config(
     db: AsyncSession,
     config_id: uuid.UUID,
+    *,
+    expected_revision: str | None = None,
     **kwargs,
 ) -> SmtpConfig | None:
+    if kwargs.get("is_default"):
+        # 先串行化同一项目下的默认通道切换，再锁通道，避免并发切换锁顺序相反。
+        project_id = (
+            select(SmtpConfig.project_id).where(SmtpConfig.id == config_id).scalar_subquery()
+        )
+        await db.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
     config = await db.get(SmtpConfig, config_id, with_for_update=True, populate_existing=True)
     if not config:
         return None
+
+    if expected_revision is not None and expected_revision != str(config.revision):
+        raise StaleConfig
+
+    def effective(key):
+        return kwargs[key] if kwargs.get(key) is not None else getattr(config, key)
+
+    _validate_default(effective("is_default"), effective("is_active"))
     password = kwargs.pop("password", None)
     if password == "":
         raise InvalidDestination("SMTP 密码不能为空")
@@ -198,15 +235,12 @@ async def update_smtp_config(
     if target_changed and not password:
         raise InvalidDestination("修改连接目标、用户名或传输模式时必须重新输入 SMTP 密码")
     if target_changed or password or kwargs.get("is_active"):
-
-        def effective(key):
-            return kwargs[key] if kwargs.get(key) is not None else getattr(config, key)
-
         validate_smtp_endpoint(
             effective("host"), effective("port"), effective("use_ssl") or effective("use_tls")
         )
     if password:
         config.password = _crypto.encrypt(password)
+    config.revision = SmtpConfig.revision + 1
     if kwargs.get("is_default"):
         await _clear_project_defaults(db, config.project_id, exclude_id=config_id)
     for key, value in kwargs.items():
@@ -220,8 +254,16 @@ async def update_smtp_config(
 
 
 async def delete_smtp_config(db: AsyncSession, config_id: uuid.UUID) -> bool:
-    config = await db.get(SmtpConfig, config_id)
+    # 预留额度和删除持有同一个通道锁，网络投递期间只依靠在途记录。
+    config = await db.get(SmtpConfig, config_id, with_for_update=True)
     if not config:
+        return False
+    active = await db.scalar(
+        select(EmailTask.id)
+        .where(EmailTask.smtp_config_id == config_id, EmailTask.status == "processing")
+        .limit(1)
+    )
+    if active:
         return False
     await db.delete(config)
     await db.commit()

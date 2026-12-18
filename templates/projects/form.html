@@ -1,29 +1,21 @@
 {% extends "base.html" %}
-{% set active_page = "projects" %}
-{% block title %}{{ '编辑项目' if project else '新建项目' }} - Mailpilot{% endblock %}
+{% block title %}{{ '编辑' if project_id else '创建' }}项目{% endblock %}
 {% block content %}
-<div style="max-width:48rem;width:100%">
-    <h2 class="page-title reveal">{{ '编辑项目' if project else '新建项目' }}</h2>
-    <form method="post" action="{{ '/admin/projects/' ~ project.id ~ '/edit' if project else '/admin/projects/create' }}"
-          class="form-card reveal reveal-delay-1" style="display:flex;flex-direction:column;gap:18px">
-        <input type="hidden" name="_csrf_token" value="{{ request.state.csrf_token }}">
-        <div>
-            <label class="form-label">项目名称</label>
-            <input type="text" name="name" value="{{ project.name if project else '' }}" required
-                   class="form-input" placeholder="输入项目名称">
+<div class="editor narrow">
+    <div class="page-head"><div><a href="/admin/projects" class="back">{{ ui.icon('prev') }}项目管理</a><h1>{{ self.title() }}</h1></div></div>
+    <form method="post" class="panel">
+        {{ ui.csrf() }}
+        <div class="panel-body stack">
+            {{ ui.form_alert() }}
+            {{ ui.field('name','项目名称',values.name,required=true,max=100,placeholder='例如，订单通知') }}
+            {% if project_id %}
+            <label class="check"><input type="checkbox" name="is_active" {% if values.is_active %}checked{% endif %}>启用项目</label>
+            <p class="hint">停用会暂停 API 访问和新任务的领取。已经开始的投递仍可能完成，恢复后将继续处理排队任务。</p>
+            {% else %}
+            <p class="hint">创建后自动生成管理密钥。建议为日常发信单独签发受限密钥，并为项目配置默认通道。</p>
+            {% endif %}
         </div>
-        {% if project %}
-        <div>
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-                <input type="checkbox" name="is_active" class="form-checkbox" {{ 'checked' if project.is_active }}>
-                <span style="font-size:0.85rem;color:var(--text-secondary)">启用</span>
-            </label>
-        </div>
-        {% endif %}
-        <div style="display:flex;gap:10px">
-            <button type="submit" class="btn btn-primary">保存</button>
-            <a href="/admin/projects" class="btn btn-secondary">取消</a>
-        </div>
+        <div class="actions"><a class="btn" href="/admin/projects">取消</a><button class="btn primary">{{ ui.icon('check') }}保存项目</button></div>
     </form>
 </div>
 {% endblock %}

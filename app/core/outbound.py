@@ -108,7 +108,7 @@ async def post_webhook(url: str, payload: dict) -> int:
     port = target.port or (443 if target.scheme == "https" else 80)
     host = target.raw_host.decode("ascii")
     addresses = await _resolve(host, port)
-    # 只对同一组已验证的地址发起连接。POST 发送后不能自动重放。
+    # 一次尝试只对这组已验证的地址发起连接。发送 POST 后的重试由持久化事件控制。
     # 直接使用传输层，不跟随重定向，也不让客户端在 INFO 日志中打印回调路径和参数。
     async with httpx.AsyncHTTPTransport(trust_env=False) as transport:
         for index, (*_, addr) in enumerate(addresses):

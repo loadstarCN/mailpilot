@@ -3,7 +3,7 @@
 import json
 from functools import lru_cache
 
-from jinja2 import Template, TemplateError, nodes
+from jinja2 import Template, TemplateError, meta, nodes
 from jinja2.runtime import LoopContext
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
@@ -168,6 +168,18 @@ def _compile(source: str, html: bool) -> Template:
 def validate_source(source: str, *, html: bool) -> str:
     _compile(source, html)
     return source
+
+
+def template_fields(subject: str, body_html: str, body_text: str | None) -> list[str]:
+    """提取顶层变量名仅作提示，仍允许默认值和可选变量。先应用相同的语法边界。"""
+    fields = set()
+    for source, html in ((subject, False), (body_html, True), (body_text, False)):
+        if not source:
+            continue
+        validate_source(source, html=html)
+        env = _HTML if html else _TEXT
+        fields.update(meta.find_undeclared_variables(env.parse(source)))
+    return sorted(fields)
 
 
 def _render(source: str, variables: dict, *, html=False, limit=MAX_BODY) -> str:

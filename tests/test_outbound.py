@@ -123,7 +123,13 @@ async def test_callback_is_pinned_and_does_not_follow_redirects(monkeypatch, cap
     response = httpx.Response(302, headers={"Location": "https://different.example"})
     send = AsyncMock(return_value=response)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
-    await worker._notify_webhook("https://test.example:8443/private?token=demo", "id-1", "sent")
+    await worker._notify_webhook(
+        "https://test.example:8443/private?token=demo",
+        "id-1",
+        "sent",
+        event_id="abc",
+        delivery_round=1,
+    )
     assert resolver.await_count == send.await_count == 1
     req = send.await_args.args[0]
     assert req.url.host == "93.184.216.34" and req.url.port == 8443
@@ -137,7 +143,9 @@ async def test_failed_webhook_is_reported_without_url(monkeypatch, caplog):
     notify = AsyncMock(side_effect=[503, httpx.ReadTimeout("confidential")])
     monkeypatch.setattr(worker, "post_webhook", notify)
     for i in range(2):
-        await worker._notify_webhook("https://example.com/confidential", str(i), "failed")
+        await worker._notify_webhook(
+            "https://example.com/confidential", str(i), "failed", event_id="abc", delivery_round=1
+        )
     assert "HTTP 503" in caplog.text and "ReadTimeout" in caplog.text
     assert "confidential" not in caplog.text
 

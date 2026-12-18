@@ -32,7 +32,7 @@ TaskStatus = Literal[
 @router.get("", response_model=TaskListResponse)
 async def list_tasks(
     status: TaskStatus | None = None,
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1_000_000_000),
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     project: Project = Depends(get_current_project),
@@ -58,10 +58,16 @@ async def cancel_task(
 @router.post("/{task_id}/retry")
 async def retry_task(
     task_id: uuid.UUID,
+    expected_round: int = Query(1, ge=1, le=2_147_483_646),
     db: AsyncSession = Depends(get_db),
     project: Project = Depends(get_current_project),
 ):
-    success, msg = await task_service.retry_task(db, task_id, project.id)
+    try:
+        success, msg = await task_service.retry_task(
+            db, task_id, project.id, expected_round=expected_round
+        )
+    except task_service.StaleRound:
+        raise HTTPException(409, "投递轮次已变更，请重新查询任务并提供 expected_round") from None
     if not success:
         raise HTTPException(status_code=400, detail=msg)
     return {"message": msg}
