@@ -4,7 +4,7 @@
 {% set date_query = {'start':start,'end':end} %}
 {% set tasks = '/admin/tasks' %}
 {% block title %}仪表盘{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/css/overview.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('css/overview.css') }}">{% endblock %}
 {% block content %}
 <div class="page-head">
     <div><h1>投递概览</h1><p>{{ start }}{% if start!=end %} 至 {{ end }}{% endif %} · 更新于 {{ updated|localtime('%H:%M:%S') }} {{ zone_name() }}</p></div>

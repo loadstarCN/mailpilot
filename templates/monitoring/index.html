@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}实时监控{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/css/overview.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('css/overview.css') }}">{% endblock %}
 {% block content %}
 <div class="page-head">
     <div><h1>实时监控</h1><p>队列与 Worker 每 10 秒刷新，投递趋势每分钟更新。时间使用 {{ zone_name() }}。</p></div>
@@ -83,4 +83,4 @@
     </div>
 </section>
 {% endblock %}
-{% block scripts %}<script defer src="/static/js/monitor.js"></script>{% endblock %}
+{% block scripts %}<script defer src="{{ static_url('js/monitor.js') }}"></script>{% endblock %}

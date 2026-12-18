@@ -1,7 +1,9 @@
 """管理端的页面上下文、表单反馈与安全的列表返回地址。"""
 
+import hashlib
 import uuid
 from datetime import datetime
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlencode
 
@@ -29,6 +31,25 @@ STATUS_LABELS = {
 templates = Jinja2Templates(directory="templates")
 
 
+# 代理和浏览器可能缓存数天。每次启动按实际文件内容生成地址，页面渲染时不再读盘。
+def _static_urls() -> dict[str, str]:
+    root = Path(__file__).resolve().parents[2] / "static"
+    urls = {}
+    for path in root.rglob("*"):
+        if path.is_file() and path.suffix in {".css", ".js", ".svg"}:
+            name = path.relative_to(root).as_posix()
+            version = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+            urls[name] = f"/static/{name}?v={version}"
+    return urls
+
+
+_STATIC_URLS = _static_urls()
+
+
+def static_url(name: str) -> str:
+    return _STATIC_URLS[name]
+
+
 def local_time(value: datetime | str | None, fmt="%Y-%m-%d %H:%M") -> str:
     if not value:
         return "—"
@@ -49,6 +70,7 @@ def page_numbers(page: int, total: int):
 templates.env.filters["localtime"] = local_time
 templates.env.globals.update(
     status_labels=STATUS_LABELS,
+    static_url=static_url,
     zone_name=lambda: session.display_zone.key,
     query_string=query_string,
     page_numbers=page_numbers,

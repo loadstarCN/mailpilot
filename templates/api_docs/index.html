@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}API 文档{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/css/guide.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('css/guide.css') }}">{% endblock %}
 {% block content %}
 <div class="page-head" id="top">
     <div><h1>API 对接文档</h1><p>认证、发送、状态查询与回调示例</p></div>
@@ -17,4 +17,4 @@
     </article>
 </div>
 {% endblock %}
-{% block scripts %}<script defer src="/static/js/guide.js"></script>{% endblock %}
+{% block scripts %}<script defer src="{{ static_url('js/guide.js') }}"></script>{% endblock %}

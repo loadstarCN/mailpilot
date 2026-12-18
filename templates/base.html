@@ -13,9 +13,9 @@
     <meta name="csrf-token" content="{{ request.state.csrf_token }}">
     <title>{% block title %}控制台{% endblock %} · Olive Mailpilot</title>
     <script nonce="{{ request.state.csp_nonce }}">try { if (localStorage.getItem('mailpilot-theme') === 'light') document.documentElement.dataset.theme = 'light' } catch {}</script>
-    <link rel="stylesheet" href="/static/css/app.css">
-    <link rel="icon" href="/static/plane.svg" type="image/svg+xml">
-    <script defer src="/static/js/app.js"></script>
+    <link rel="stylesheet" href="{{ static_url('css/app.css') }}">
+    <link rel="icon" href="{{ static_url('plane.svg') }}" type="image/svg+xml">
+    <script defer src="{{ static_url('js/app.js') }}"></script>
     {% block head %}{% endblock %}
 </head>
 <body{% if not admin %} class="auth"{% endif %}>

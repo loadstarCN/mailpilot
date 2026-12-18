@@ -1,5 +1,6 @@
 """在服务器本机核验就绪状态、登录页和项目鉴权，不创建发信任务。"""
 
+import hashlib
 import time
 from pathlib import Path
 
@@ -31,13 +32,15 @@ def probe(client: httpx.Client) -> bool:
         "static/js/app.js": {"text/javascript", "application/javascript"},
     }
     for name, allowed_types in assets.items():
-        if f'"/{name}"' not in login.text:
+        expected = (ROOT / name).read_bytes()
+        url = f"/{name}?v={hashlib.sha256(expected).hexdigest()[:16]}"
+        if f'"{url}"' not in login.text:
             return False
-        response = client.get("/" + name)
+        response = client.get(url)
         media_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
         if response.status_code != 200 or media_type not in allowed_types:
             return False
-        if not response.content or response.content != (ROOT / name).read_bytes():
+        if not response.content or response.content != expected:
             return False
     return True
 
